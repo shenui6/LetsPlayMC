@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LetsPlayMC
+Comment=Minecraft server assistant
+Comment[zh_CN]=原生 Minecraft 开服助手
+Exec=LetsPlayMC
+Icon=io.shenshui6.LetsPlayMC
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=LetsPlayMC

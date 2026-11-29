@@ -1,0 +1,86 @@
+"""Deploy an app bundle, collect remaining Homebrew libraries and sign ad hoc."""
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def imports(binary: Path) -> list[str] | None:
+    result = subprocess.run(["otool", "-L", str(binary)], capture_output=True, text=True)
+    if result.returncode:
+        return None
+    return [line.strip().split(" (compatibility version", 1)[0] for line in result.stdout.splitlines()[1:]]
+
+
+def package(build: Path, destination: Path, deploy_tool: Path) -> None:
+    destination = destination.resolve()
+    if not destination.is_relative_to(ROOT) or destination.exists():
+        raise ValueError("Output must be a new .app inside the workspace")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ditto", str(build / "LetsPlayMC.app"), str(destination)], check=True)
+    subprocess.run([str(deploy_tool), str(destination), "-always-overwrite"], check=True)
+    frameworks = destination / "Contents/Frameworks"
+    frameworks.mkdir(parents=True, exist_ok=True)
+    pending = [p for p in destination.rglob("*") if p.is_file() and not p.is_symlink()]
+    seen = set()
+    while pending:
+        binary = pending.pop(0)
+        if binary in seen:
+            continue
+        seen.add(binary)
+        dependencies = imports(binary)
+        if dependencies is None:
+            continue
+        # install_name_tool invalidates the previous signature; re-sign the final bundle.
+        subprocess.run(["codesign", "--remove-signature", str(binary)], capture_output=True)
+        for dependency in dependencies:
+            if not dependency.startswith(("/opt/homebrew/", "/usr/local/")):
+                continue
+            source = Path(dependency)
+            if ".framework/" in dependency:
+                raise RuntimeError(f"macdeployqt left an external framework: {dependency}")
+            target = frameworks / source.name
+            if not target.exists():
+                shutil.copy2(source.resolve(), target)
+                target.chmod(target.stat().st_mode | 0o200)
+                subprocess.run(["install_name_tool", "-id", f"@rpath/{target.name}", str(target)], check=True)
+                pending.append(target)
+            relative = os.path.relpath(target, binary.parent)
+            subprocess.run(["install_name_tool", "-change", dependency, f"@loader_path/{relative}", str(binary)], check=True)
+    for binary in seen:
+        dependencies = imports(binary)
+        if dependencies and any(p.startswith(("/opt/homebrew/", "/usr/local/")) for p in dependencies):
+            raise RuntimeError(f"Non-portable dependency remains in {binary}")
+    resources = destination / "Contents/Resources"
+    licenses = resources / "third-party-licenses"
+    licenses.mkdir(parents=True, exist_ok=True)
+    for filename in ("LICENSE", "README.md", "THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(ROOT / filename, resources / filename)
+    for source in (ROOT / "assets/fonts").glob("OFL-*.txt"):
+        shutil.copy2(source, licenses / source.name)
+    for formula in ("qt", "libarchive", "tomlplusplus", "yaml-cpp", "openssl@3", "pcre2", "zstd", "xz", "lz4", "brotli", "double-conversion", "harfbuzz", "freetype", "libpng"):
+        result = subprocess.run(["brew", "--prefix", formula], capture_output=True, text=True)
+        if result.returncode:
+            continue
+        prefix = Path(result.stdout.strip())
+        sources = [p for pattern in ("LICENSE*", "COPYING*", "NOTICE*", "share/licenses/**/*", "share/qt/licenses/**/*") for p in prefix.glob(pattern) if p.is_file()]
+        for index, source in enumerate(sources):
+            target = licenses / formula
+            target.mkdir(exist_ok=True)
+            shutil.copy2(source, target / f"{index}-{source.name}")
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(destination)], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(destination)], check=True)
+    print(f"Portable application: {destination}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--build", type=Path, default=ROOT / "build")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist/LetsPlayMC.app")
+    parser.add_argument("--deploy-tool", type=Path, required=True)
+    args = parser.parse_args()
+    package(args.build.resolve(), args.output, args.deploy_tool)

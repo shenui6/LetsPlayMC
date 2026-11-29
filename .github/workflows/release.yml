@@ -1,0 +1,127 @@
+name: Publish portable release
+run-name: Publish ${{ inputs.version }} (${{ inputs.channel }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号：例如 0.2.0（不要加 v 或 dev 后缀）"
+        required: true
+        type: string
+      channel:
+        description: "dev 为预发布版；releases 为正式版"
+        required: true
+        default: dev
+        type: choice
+        options:
+          - dev
+          - releases
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.version }}-${{ inputs.channel }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate version and tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate inputs
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: python3 scripts/prepare-release.py
+      - name: Reject an existing release or tag
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG;
+            for (const check of [
+              () => github.rest.git.getRef({...context.repo, ref: `tags/${tag}`}),
+              () => github.rest.repos.getReleaseByTag({...context.repo, tag})
+            ]) {
+              try {
+                await check();
+                throw new Error(`${tag} already exists. Use a new version; existing releases are never overwritten.`);
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
+
+  build:
+    name: Build and test portable applications
+    needs: prepare
+    uses: ./.github/workflows/portable-build.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
+  publish:
+    name: Publish all assets to GitHub Releases
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      APP_VERSION: ${{ needs.prepare.outputs.version }}
+      IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: portable-*
+          merge-multiple: true
+          path: release-assets
+      - name: Validate complete asset set and generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          test "$(find . -maxdepth 1 -name '*-portable.zip' | wc -l)" -eq 2
+          test "$(find . -maxdepth 1 -name '*-portable.tar.gz' | wc -l)" -eq 1
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+      - name: Prepare release notes
+        shell: bash
+        run: |
+          cat > release-notes.md <<'NOTES'
+          三个平台的原生 C++ / Qt 便携版，软件内版本号与本次 Release 一致。
+
+          - **Windows x64**：解压 ZIP，运行 `LetsPlayMC.exe`，请保留完整目录。
+          - **macOS**：解压 ZIP，运行 `.app`；文件名标明处理器架构。应用使用临时签名，未进行 Apple 公证。
+          - **Linux x86_64**：解压 `.tar.gz`，运行 `LetsPlayMC.sh`。以 Debian 12 / glibc 2.36 为最低构建基线，包含 Qt 和运行库；图形系统及 Java 使用宿主机环境。
+
+          `SHA256SUMS.txt` 提供所有便携包的 SHA-256 校验值。Java 和 Minecraft 服务端核心不随包分发。
+          NOTES
+          if [ "$IS_PRERELEASE" = true ]; then
+            printf '\n这是 dev 预发布构建。\n' >> release-notes.md
+          fi
+          printf '\n构建提交：`%s`\n' "$RELEASE_COMMIT" >> release-notes.md
+      - name: Upload privately, then publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=()
+          if [ "$IS_PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" --title "LetsPlayMC $APP_VERSION" \
+            --notes-file release-notes.md --draft "${flags[@]}"
+          gh release upload "$RELEASE_TAG" release-assets/*
+          if [ "$IS_PRERELEASE" = true ]; then
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
+          fi

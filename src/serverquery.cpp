@@ -1,0 +1,26 @@
+#include "serverquery.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QNetworkDatagram>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QtEndian>
+
+namespace {
+bool readVar(const QByteArray &data,int &offset,qint32 &value){value=0;for(int i=0;i<5;++i){if(offset>=data.size())return false;const auto byte=quint8(data[offset++]);value|=qint32(byte&127)<<(i*7);if(!(byte&128))return true;}return false;}
+QByteArray stringPacket(const QString &s){auto b=s.toUtf8();return ServerQuery::varInt(b.size())+b;}
+}
+ServerQuery::ServerQuery(QObject *parent):QObject(parent){m_deadline.setSingleShot(true);connect(&m_deadline,&QTimer::timeout,this,&ServerQuery::finish);
+    connect(&m_tcp,&QTcpSocket::connected,this,[this]{QByteArray handshake=varInt(0)+varInt(-1)+stringPacket(m_host);char port[2];qToBigEndian(m_port,port);handshake.append(port,2);handshake+=varInt(1);m_tcp.write(varInt(handshake.size())+handshake+QByteArray("\1\0",2));});
+    connect(&m_tcp,&QTcpSocket::readyRead,this,&ServerQuery::readTcp);
+    connect(&m_tcp,&QTcpSocket::errorOccurred,this,[this]{if(!m_busy)return;m_status.error=m_tcp.errorString();m_tcpDone=true;if(m_queryDone)finish();});
+    connect(&m_udp,&QUdpSocket::readyRead,this,&ServerQuery::readUdp);
+}
+bool ServerQuery::busy()const{return m_busy;}
+QByteArray ServerQuery::varInt(qint32 value){QByteArray out;quint32 n=quint32(value);do{quint8 b=n&127;n>>=7;if(n)b|=128;out+=char(b);}while(n);return out;}
+QString ServerQuery::chatText(const QJsonValue &v){if(v.isString())return v.toString();if(v.isArray()){QString s;for(const auto &a:v.toArray())s+=chatText(a);return s;}const auto o=v.toObject();QString s=o["text"].toString(o["translate"].toString());for(const auto &a:o["extra"].toArray())s+=chatText(a);return s;}
+ServerStatus ServerQuery::parseStatus(const QJsonObject &o){ServerStatus s;s.online=true;s.motd=chatText(o["description"]);s.motd.remove(QRegularExpression(QString::fromUtf8("§[0-9A-FK-ORa-fk-or]")));s.version=o["version"].toObject()["name"].toString();const auto p=o["players"].toObject();s.onlinePlayers=p["online"].toInt();s.maxPlayers=p["max"].toInt();for(const auto &v:p["sample"].toArray()){const auto name=v.toObject()["name"].toString();if(!name.isEmpty())s.players<<name;}s.completePlayers=s.onlinePlayers==0;s.playerSource=s.completePlayers?"SLP 状态（在线人数为 0）":"SLP 玩家样本";s.error.clear();const auto icon=o["favicon"].toString();if(icon.startsWith("data:image/png;base64,")&&icon.size()<512*1024)s.iconPng=QByteArray::fromBase64(icon.mid(22).toLatin1());return s;}
+void ServerQuery::query(const QString &host,quint16 port){if(m_busy)return;m_tcp.abort();m_udp.close();m_busy=true;m_tcpDone=m_queryDone=m_challenged=false;m_status={};m_host=host;m_port=port;m_buffer.clear();const quint32 session=QRandomGenerator::global()->generate()&0x7f7f7f7f;m_session.resize(4);qToBigEndian(session,m_session.data());m_tcp.connectToHost(host,port);m_udp.connectToHost(host,port);m_udp.write(QByteArray("\xfe\xfd\x09",3)+m_session);m_deadline.start(2500);}
+void ServerQuery::readTcp(){if(!m_busy)return;m_buffer+=m_tcp.readAll();if(m_buffer.size()>2*1024*1024){m_tcp.abort();m_tcpDone=true;return;}int off=0;qint32 length=0;if(!readVar(m_buffer,off,length))return;if(length<0||length>2*1024*1024){m_tcp.abort();m_tcpDone=true;return;}if(m_buffer.size()-off<length)return;const QByteArray packet=m_buffer.mid(off,length);int pos=0;qint32 type=0,bytes=0;if(!readVar(packet,pos,type)||type!=0||!readVar(packet,pos,bytes)||bytes<0||bytes>packet.size()-pos){m_tcpDone=true;return;}QJsonParseError error;const auto doc=QJsonDocument::fromJson(packet.mid(pos,bytes),&error);if(error.error==QJsonParseError::NoError&&doc.isObject()){const auto previous=m_status;m_status=parseStatus(doc.object());if(m_queryDone&&previous.completePlayers){m_status.players=previous.players;m_status.completePlayers=true;m_status.playerSource="UDP Query 完整名单";}m_status.software=previous.software;}else m_status.error="服务端状态返回无效 JSON";m_tcpDone=true;m_tcp.disconnectFromHost();if(m_queryDone)finish();}
+void ServerQuery::readUdp(){while(m_udp.hasPendingDatagrams()){const auto datagram=m_udp.receiveDatagram(65507);const auto b=datagram.data();if(!m_busy||b.size()<5||b.mid(1,4)!=m_session)continue;if(quint8(b[0])==9&&!m_challenged){bool ok=false;const qint32 challenge=QString::fromLatin1(b.mid(5).split('\0').first()).toInt(&ok);if(!ok)continue;char value[4];qToBigEndian(challenge,value);m_udp.write(QByteArray("\xfe\xfd\0",3)+m_session+QByteArray(value,4)+QByteArray(4,'\0'));m_challenged=true;}else if(b[0]==0&&m_challenged){const int marker=b.indexOf(QByteArray("\x01player_\0\0",10),5);if(marker<0)continue;QStringList names;const auto values=b.mid(marker+10).split('\0');for(const auto &v:values){if(v.isEmpty())break;names<<QString::fromUtf8(v);}m_status.players=names;m_status.completePlayers=true;m_status.playerSource="UDP Query 完整名单";const auto pairs=b.mid(16,marker-16).split('\0');for(int i=0;i+1<pairs.size();i+=2)if(pairs[i]=="plugins")m_status.software=QString::fromUtf8(pairs[i+1]);m_queryDone=true;if(m_tcpDone)finish();}}}
+void ServerQuery::finish(){if(!m_busy)return;m_deadline.stop();m_busy=false;m_tcp.abort();m_udp.close();if(!m_status.online&&m_status.error.isEmpty())m_status.error="状态查询超时；可能正在启动，或服务端关闭了状态查询";emit finished(m_status);}

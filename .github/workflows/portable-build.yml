@@ -1,0 +1,139 @@
+name: Build portable applications
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Full application version
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 portable
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      APP_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-qt6-base mingw-w64-x86_64-libarchive
+            mingw-w64-x86_64-tomlplusplus mingw-w64-x86_64-yaml-cpp
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLETSPLAYMC_VERSION="$APP_VERSION"
+          cmake --build build --parallel 2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Locate Qt
+        id: qt
+        run: echo "bin=$(cygpath -m /mingw64/bin)" >> "$GITHUB_OUTPUT"
+      - name: Collect portable dependencies
+        shell: pwsh
+        env:
+          QT_BIN: ${{ steps.qt.outputs.bin }}
+        run: ./scripts/package-windows.ps1 -QtBin $env:QT_BIN
+      - name: Verify standalone launch and archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_PLUGIN_PATH = ''
+          $program = Join-Path $PWD 'dist/LetsPlayMC-Windows/LetsPlayMC.exe'
+          $process = Start-Process -FilePath $program -ArgumentList '--screenshot','build/portable-smoke.png' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or -not (Test-Path build/portable-smoke.png)) { throw 'Portable application failed to launch' }
+          Compress-Archive -Path dist/LetsPlayMC-Windows -DestinationPath "dist/LetsPlayMC-$env:APP_VERSION-Windows-x64-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-windows
+          path: dist/*-portable.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS portable app
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      APP_VERSION: ${{ inputs.version }}
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: brew install qt libarchive tomlplusplus yaml-cpp ninja
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DLETSPLAYMC_VERSION="$APP_VERSION" \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix libarchive);$(brew --prefix tomlplusplus);$(brew --prefix yaml-cpp)"
+          cmake --build build --parallel 3
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Collect portable dependencies and sign ad hoc
+        run: python3 scripts/package-macos.py --deploy-tool "$(brew --prefix qt)/bin/macdeployqt"
+      - name: Verify launch and archive app
+        run: |
+          env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC --screenshot build/portable-smoke.png
+          test -s build/portable-smoke.png
+          ditto -c -k --sequesterRsrc --keepParent dist/LetsPlayMC.app "dist/LetsPlayMC-$APP_VERSION-macOS-$(uname -m)-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-macos
+          path: dist/*-portable.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux x86_64 portable (Debian 12 baseline)
+    runs-on: ubuntu-latest
+    container: debian:12
+    timeout-minutes: 30
+    env:
+      APP_VERSION: ${{ inputs.version }}
+      QT_QPA_PLATFORM: offscreen
+      LANG: C.UTF-8
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates build-essential cmake ninja-build \
+            qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-wayland libarchive-dev \
+            libtomlplusplus-dev libyaml-cpp-dev libssl-dev python3
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLETSPLAYMC_VERSION="$APP_VERSION"
+          cmake --build build --parallel 2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Collect portable dependencies
+        run: python3 scripts/package-linux.py
+      - name: Verify launch and archive
+        run: |
+          env -u QT_PLUGIN_PATH dist/LetsPlayMC-Linux-x86_64/LetsPlayMC.sh --screenshot build/portable-smoke.png
+          test -s build/portable-smoke.png
+          tar -czf "dist/LetsPlayMC-$APP_VERSION-Linux-x86_64-portable.tar.gz" -C dist LetsPlayMC-Linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-linux
+          path: dist/*-portable.tar.gz
+          if-no-files-found: error
+          retention-days: 7

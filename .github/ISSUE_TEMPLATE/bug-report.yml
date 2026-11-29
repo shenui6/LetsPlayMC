@@ -1,0 +1,74 @@
+name: 错误报告
+description: 报告崩溃、安装失败、兼容性问题或界面异常。
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请先搜索已有 Issue。日志请去掉账号、Token、私人地址和其他敏感信息。
+  - type: input
+    id: app-version
+    attributes:
+      label: LetsPlayMC 版本
+      description: 在侧栏或“关于”页面查看，请填写完整 dev 编号。
+      placeholder: 例如 0.2.0 或 0.2.0-dev.12
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows
+        - macOS
+        - Debian / Ubuntu
+        - Arch Linux
+        - 其他 Linux
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 系统版本与处理器架构
+      placeholder: 例如 Windows 11 x64 / macOS 15 arm64 / Debian 12 x86_64
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Minecraft、核心和 Java 版本
+      placeholder: 例如 MC 1.21.4 / Paper build 232 / Java 21；无关可填“不涉及”
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开……
+        2. 选择……
+        3. 点击……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与错误信息
+      description: 粘贴相关日志，不要上传完整用户数据目录。截图可放在下方补充信息中。
+      render: text
+  - type: textarea
+    id: additional
+    attributes:
+      label: 截图与补充信息

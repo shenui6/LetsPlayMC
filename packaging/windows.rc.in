@@ -1,0 +1,27 @@
+1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/assets/app.ico"
+
+#include <winver.h>
+1 VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILETYPE VFT_APP
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904B0"
+        {
+            VALUE "CompanyName", "shenshui6\0"
+            VALUE "FileDescription", "LetsPlayMC Minecraft Server Assistant\0"
+            VALUE "FileVersion", "@LETSPLAYMC_VERSION@\0"
+            VALUE "InternalName", "LetsPlayMC\0"
+            VALUE "LegalCopyright", "Copyright (c) 2026 shenshui6\0"
+            VALUE "OriginalFilename", "LetsPlayMC.exe\0"
+            VALUE "ProductName", "LetsPlayMC\0"
+            VALUE "ProductVersion", "@LETSPLAYMC_VERSION@\0"
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x0409, 1200
+    }
+}

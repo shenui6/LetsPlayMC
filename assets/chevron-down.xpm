@@ -1,0 +1,12 @@
+/* XPM */
+static const char *chevron_down_xpm[] = {
+"10 6 2 1",
+". c None",
+"X c #8198B7",
+"XX......XX",
+".XX....XX.",
+"..XX..XX..",
+"...XXXX...",
+"....XX....",
+".........."
+};

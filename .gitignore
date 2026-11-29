@@ -1,0 +1,12 @@
+/build*/
+/dist/
+/.cache/
+/screenshots/
+*.user
+*.log
+/.idea/
+/.vscode/
+/.scanner-build/
+__pycache__/
+*.py[cod]
+/.DS_Store

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用说明与构建文档
+    url: https://github.com/shenui6/LetsPlayMC#readme
+    about: 提交问题前可先查看配置、兼容性和使用说明。
