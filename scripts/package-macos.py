@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def imports(binary: Path) -> list[str] | None:
+    # Removing a framework's old signature deletes CodeResources while the
+    # file traversal is queued. It is metadata, never a library dependency.
+    if "_CodeSignature" in binary.parts:
+        return None
     # Frameworks also contain headers and resources. Avoid invoking otool for
     # every non-Mach-O file when collecting a complete framework.
     with binary.open("rb") as source:
