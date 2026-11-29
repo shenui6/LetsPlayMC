@@ -1,10 +1,65 @@
-# LetsPlayMC
+<div align="center">
+  <img src="assets/logo.svg" width="112" height="112" alt="LetsPlayMC 蓝色 LPMC 线条标识">
+  <h1>LetsPlayMC</h1>
+  <p><strong>让开服，简单一点。</strong></p>
+  <p>原生 Minecraft Java 版开服助手<br>从选择核心，到与朋友进入同一个世界。</p>
+  <p>
+    <a href="https://github.com/shenui6/LetsPlayMC/actions/workflows/build.yml"><img src="https://github.com/shenui6/LetsPlayMC/actions/workflows/build.yml/badge.svg" alt="Build and test"></a>
+    <a href="https://github.com/shenui6/LetsPlayMC/actions/workflows/release.yml"><img src="https://github.com/shenui6/LetsPlayMC/actions/workflows/release.yml/badge.svg" alt="Publish portable release"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square" alt="MIT License"></a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/C%2B%2B-20-00599c?style=flat-square&amp;logo=cplusplus&amp;logoColor=white" alt="C++20">
+    <img src="https://img.shields.io/badge/Qt-6-41cd52?style=flat-square&amp;logo=qt&amp;logoColor=white" alt="Qt 6">
+    <img src="https://img.shields.io/badge/Windows_%C2%B7_macOS_%C2%B7_Linux-334155?style=flat-square" alt="Windows、macOS、Linux">
+    <a href="https://github.com/shenui6"><img src="https://img.shields.io/badge/Creator-shenshui6-3987ef?style=flat-square" alt="Creator shenshui6"></a>
+  </p>
+  <p>
+    <a href="https://github.com/shenui6/LetsPlayMC/releases"><strong>下载便携版</strong></a> ·
+    <a href="#开始使用">快速开始</a> ·
+    <a href="https://github.com/shenui6/LetsPlayMC/issues/new/choose">反馈与建议</a> ·
+    <a href="#本地构建">参与开发</a>
+  </p>
+  <sub>由 shenshui6 创作 · C++20 + Qt 6 Widgets · MIT 开源</sub>
+</div>
 
-**让开服，简单一点。** 一个由 **shenshui6** 创作的原生 Minecraft Java 版开服助手，使用 **C++20 + Qt 6 Widgets** 开发，项目源码采用 **MIT** 许可证。
+---
 
-界面采用类 PCL 的左侧导航、蓝色强调色和卡片布局；独立绘制图标、方块场景与圆角无边框窗口，支持浅色「晴空」与深色「夜航」。不使用 Electron 或 WebView。
+类 PCL 的左侧导航、蓝色强调色与卡片布局，搭配自行绘制的圆角无边框窗口。浅色「晴空」与深色「夜航」随心切换，内置 Noto Sans / Noto Sans SC 字体，以原生桌面技术构建，不使用 Electron 或 WebView。
 
-## 已实现
+## 界面一览
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/home-light.png" alt="晴空浅色主题的服务器首页" width="100%"><br><strong>晴空 · 浅色主题</strong></td>
+    <td align="center" width="50%"><img src="docs/images/home-dark.png" alt="夜航深色主题的服务器首页" width="100%"><br><strong>夜航 · 深色主题</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/create.png" alt="创建服务端与 Minecraft 版本下拉选择" width="100%"><br><strong>选择版本，配置你的世界</strong></td>
+    <td align="center"><img src="docs/images/mods.png" alt="Mod 与插件分类检测页面" width="100%"><br><strong>扩展兼容性，一目了然</strong></td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>点击查看 LPMC 水滴启动动画</strong></summary>
+
+<p align="center"><img src="docs/images/startup-preview.gif" width="720" alt="LPMC 线条 Logo 收拢为水滴、落地并展开主窗口的启动动画"></p>
+
+动画可点击跳过，也可在设置中关闭。上图为程序实际渲染的动画预览。
+
+</details>
+
+## 功能亮点
+
+| 选择与创建 | 检测与配置 | 管理与运行 |
+| --- | --- | --- |
+| Minecraft 版本下拉选择 | Java 版本与架构检测 | 多服务端列表与实际状态 |
+| 七种核心介绍与本地 JAR 导入 | TCP / UDP 端口与占用进程 | 实时日志、指令与安全停止 |
+| 正版验证与 64×64 图标 | 结合硬件资源自动推荐配置 | 实际 MOTD、图标与玩家查询 |
+| 原版、模组与插件生态 | Mod / 插件分类及兼容性提示 | 停服备份与独立实例目录 |
+
+<details>
+<summary><strong>展开完整功能清单</strong></summary>
 
 - 服务器列表支持添加、编辑、删除列表项、启动 / 安全停止、实际进程状态；删除列表项会保留世界与文件。
 - Minecraft 版本使用不可输入的下拉列表，按核心读取上游版本并缓存；切换核心切换对应列表，离线可使用缓存。
@@ -19,6 +74,8 @@
 - 服务端实时日志、控制台命令、安全停止与停服 `.tar.gz` 备份；TCP 状态查询实际 MOTD / 图标 / 人数，UDP Query 或 list 指令读取完整玩家名单。
 - 导入本地可直接运行的核心 JAR；创建独立目录，不覆盖原目录。
 - 内置 Noto Sans / Noto Sans SC 字体，深浅主题与默认 Java 路径记忆；Windows 隐藏应用及 Java 子进程的系统控制台。
+
+</details>
 
 ## Logo 与启动动画
 
@@ -42,7 +99,15 @@ Forge 与 NeoForge 不能默认混用；插件服不能直接加载 Fabric / For
 
 ## 开始使用
 
-Windows 编译后的便携版位于 `dist/LetsPlayMC-Windows/LetsPlayMC.exe`，请保留整个目录中的 DLL 与平台插件，双击启动。
+从 [Releases](https://github.com/shenui6/LetsPlayMC/releases) 选择对应系统的便携包；首次发布前，也可从 [成功的 CI 运行](https://github.com/shenui6/LetsPlayMC/actions/workflows/build.yml) 下载 Artifacts（需要登录 GitHub），或按下文自行构建。
+
+| 系统 | 便携包 | 启动方式 |
+| --- | --- | --- |
+| Windows x64 | `.zip` | 解压完整目录，运行 `LetsPlayMC.exe` |
+| macOS | `.zip`（内含 `.app`，文件名标记架构） | 解压后打开 `.app`，当前使用临时签名、未公证 |
+| Debian / Arch 等 Linux x86_64 | `.tar.gz` | 解压后运行 `./LetsPlayMC.sh`，要求 glibc ≥ 2.36 |
+
+便携包包含应用运行依赖，请保留完整目录；Java 与 Minecraft 服务端核心另行准备。编译后的 Windows 本地打包目录为 `dist/LetsPlayMC-Windows`。
 
 1. 安装适合游戏版本的 Java，点击「自动检测 Java」查看已验证运行时，或手动指定 `java` 可执行文件。
 2. 打开「创建服务端」，选择核心与游戏版本，或选择「自定义核心」上传可运行 JAR。点击「检测性能并自动配置」应用推荐值，也可手动调整。应用会在保存位置建立独立实例子目录。
@@ -100,12 +165,15 @@ Java 检测参考 PCL2 的公开设计思路，使用独立 C++ 实现：缓存�
 
 依赖：CMake ≥ 3.21、C++20 编译器、Qt ≥ 6.4（Core / Gui / Widgets / Network / Concurrent；测试需要 Test）、libarchive、toml++、yaml-cpp。
 
-### Windows / MSYS2 MinGW64
+优先使用系统中的 toml++；未安装时，CMake 自动下载并验证固定提交的 toml++ 3.4.0，首次配置需要联网。可通过 `-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=/path/to/tomlplusplus` 指定预先准备的源码供离线构建。
+
+<details>
+<summary><strong>Windows / MSYS2 MinGW64</strong></summary>
 
 在 **MSYS2 MinGW64** 终端中执行：
 
 ```sh
-pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-qt6-base mingw-w64-x86_64-libarchive mingw-w64-x86_64-tomlplusplus mingw-w64-x86_64-yaml-cpp
+pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-qt6-base mingw-w64-x86_64-libarchive mingw-w64-x86_64-yaml-cpp
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
@@ -118,22 +186,28 @@ ctest --test-dir build --output-on-failure
 ./scripts/package-windows.ps1 -QtBin C:/msys64/mingw64/bin
 ```
 
-### macOS
+</details>
+
+<details>
+<summary><strong>macOS / Homebrew</strong></summary>
 
 ```sh
-brew install cmake ninja qt libarchive tomlplusplus yaml-cpp
+brew install cmake ninja qtbase libarchive tomlplusplus yaml-cpp
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-  -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix libarchive);$(brew --prefix tomlplusplus);$(brew --prefix yaml-cpp)"
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$(brew --prefix libarchive);$(brew --prefix tomlplusplus);$(brew --prefix yaml-cpp)"
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
 open build/LetsPlayMC.app
-python3 scripts/package-macos.py --deploy-tool "$(brew --prefix qt)/bin/macdeployqt"
+python3 scripts/package-macos.py --deploy-tool "$(brew --prefix qtbase)/bin/macdeployqt"
 ditto -c -k --sequesterRsrc --keepParent dist/LetsPlayMC.app dist/LetsPlayMC-macOS-portable.zip
 ```
 
 发布给其他 macOS 用户时，可另行配置开发者签名与公证。项目不内置签名身份。
 
-### Debian 12+ / Ubuntu 24.04+
+</details>
+
+<details>
+<summary><strong>Debian 12+ / Ubuntu 24.04+</strong></summary>
 
 ```sh
 sudo apt update
@@ -150,7 +224,10 @@ cpack -G DEB
 
 Wayland 需要安装发行版的 Qt Wayland 插件，例如 Debian 的 `qt6-wayland`。窗口拖动/缩放委托系统，实际效果取决于窗口管理器。
 
-### Arch Linux
+</details>
+
+<details>
+<summary><strong>Arch Linux</strong></summary>
 
 ```sh
 sudo pacman -S --needed base-devel cmake ninja qt6-base libarchive tomlplusplus yaml-cpp
@@ -163,7 +240,9 @@ sudo cmake --install build --prefix /usr/local
 
 Wayland 可安装 `qt6-wayland`；中文字体可安装 `noto-fonts-cjk`。
 
-仓库提供 Windows、macOS、Debian、Arch、Ubuntu 的 GitHub Actions 构建与测试工作流。**当前开发机实际验证的是 Windows MinGW64；其他系统提供原生代码与构建入口，仍需在对应机器上验证发布包。**
+</details>
+
+CI 配置包含 Windows、macOS、Debian 12 的构建、测试与便携包启动检查，以及 Arch Linux 的编译和测试。当前结果请查看顶部构建徽章；图形桌面、窗口管理器与真实服务端的完整使用体验仍需在对应系统上验证。
 
 ## 验证与诊断
 
@@ -213,10 +292,20 @@ src/portinspector.*    TCP / UDP 端口及进程识别
 src/autoconfig.*       物理资源检测与配置推荐
 src/serverquery.*      实际 SLP / UDP Query 查询
 tests/                 QtTest 与可选的网络版本探测
-scripts/               Windows 便携版依赖收集
-packaging/             Linux 桌面入口
+scripts/               三平台便携打包与发布版本校验
+packaging/             Windows 版本资源与 Linux 桌面入口
+.github/               Issue 表单、跨平台 CI 与手动发布工作流
+docs/images/           README 界面截图与动画预览
 ```
 
 ## 许可证
 
 Copyright © 2026 **shenshui6**。本项目使用 [MIT License](LICENSE)。第三方组件、Minecraft、各核心、Mod 与插件的许可证独立适用，见 [第三方说明](THIRD_PARTY_NOTICES.md)。本项目与 Mojang、Microsoft、PCL 及各核心项目无隶属关系。
+
+---
+
+<p align="center">
+  <img src="assets/logo.svg" width="32" height="32" alt="LPMC"><br>
+  <strong>LetsPlayMC</strong><br>
+  <sub>准备好世界，和朋友一起开始。</sub>
+</p>
