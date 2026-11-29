@@ -98,6 +98,13 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
         dependencies = imports(binary)
         if dependencies and any(p.startswith(("/opt/homebrew/", "/usr/local/")) for p in dependencies):
             raise RuntimeError(f"Non-portable dependency remains in {binary}")
+        for dependency in dependencies or []:
+            for prefix, base in (("@rpath/", frameworks), ("@loader_path/", binary.parent),
+                                 ("@executable_path/", destination / "Contents/MacOS")):
+                if dependency.startswith(prefix):
+                    resolved = (base / dependency[len(prefix):]).resolve()
+                    if not resolved.is_relative_to(destination) or not resolved.is_file():
+                        raise RuntimeError(f"Dependency is not bundled: {binary}: {dependency}")
     resources = destination / "Contents/Resources"
     licenses = resources / "third-party-licenses"
     licenses.mkdir(parents=True, exist_ok=True)
