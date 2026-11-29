@@ -2,7 +2,6 @@
 import argparse
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
@@ -10,10 +9,21 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def imports(binary: Path) -> list[str] | None:
+    # Frameworks also contain headers and resources. Avoid invoking otool for
+    # every non-Mach-O file when collecting a complete framework.
+    with binary.open("rb") as source:
+        if source.read(4) not in (b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+                                  b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+                                  b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+                                  b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"):
+            return None
     result = subprocess.run(["otool", "-L", str(binary)], capture_output=True, text=True)
     if result.returncode:
         return None
-    return [line.strip().split(" (compatibility version", 1)[0] for line in result.stdout.splitlines()[1:]]
+    identity = subprocess.run(["otool", "-D", str(binary)], capture_output=True, text=True)
+    own_ids = {line.strip() for line in identity.stdout.splitlines()[1:]}
+    return [dependency for line in result.stdout.splitlines()[1:]
+            if (dependency := line.strip().split(" (compatibility version", 1)[0]) not in own_ids]
 
 
 def package(build: Path, destination: Path, deploy_tool: Path) -> None:
@@ -52,6 +62,7 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
         dependencies = imports(binary)
         if dependencies is None:
             continue
+        binary.chmod(binary.stat().st_mode | 0o200)
         # install_name_tool invalidates the previous signature; re-sign the final bundle.
         subprocess.run(["codesign", "--remove-signature", str(binary)], capture_output=True)
         for dependency in dependencies:
@@ -59,13 +70,24 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
                 continue
             source = Path(dependency)
             if ".framework/" in dependency:
-                raise RuntimeError(f"macdeployqt left an external framework: {dependency}")
-            target = frameworks / source.name
-            if not target.exists():
-                shutil.copy2(source.resolve(), target)
+                index = next(i for i, part in enumerate(source.parts) if part.endswith(".framework"))
+                original_framework = Path(*source.parts[:index + 1])
+                bundled_framework = frameworks / original_framework.name
+                target = bundled_framework.joinpath(*source.parts[index + 1:])
+                if not bundled_framework.exists():
+                    subprocess.run(["ditto", str(original_framework), str(bundled_framework)], check=True)
+                    pending.extend(p for p in bundled_framework.rglob("*") if p.is_file() and not p.is_symlink())
+                if not target.exists():
+                    raise RuntimeError(f"Framework binary is missing: {target}")
                 target.chmod(target.stat().st_mode | 0o200)
-                subprocess.run(["install_name_tool", "-id", f"@rpath/{target.name}", str(target)], check=True)
-                pending.append(target)
+                subprocess.run(["install_name_tool", "-id", f"@rpath/{target.relative_to(frameworks)}", str(target)], check=True)
+            else:
+                target = frameworks / source.name
+                if not target.exists():
+                    shutil.copy2(source.resolve(), target)
+                    target.chmod(target.stat().st_mode | 0o200)
+                    subprocess.run(["install_name_tool", "-id", f"@rpath/{target.name}", str(target)], check=True)
+                    pending.append(target)
             relative = os.path.relpath(target, binary.parent)
             subprocess.run(["install_name_tool", "-change", dependency, f"@loader_path/{relative}", str(binary)], check=True)
     for binary in seen:
