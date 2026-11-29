@@ -35,6 +35,12 @@ while ($queue.Count) {
 Copy-Item -LiteralPath (Join-Path $workspace 'LICENSE'),(Join-Path $workspace 'README.md'),(Join-Path $workspace 'THIRD_PARTY_NOTICES.md') -Destination $destination
 $licenseDir = Join-Path $destination 'third-party-licenses'
 New-Item -ItemType Directory -Force -Path $licenseDir | Out-Null
+$buildLicenses = Join-Path $build 'third-party-licenses'
+if (Test-Path -LiteralPath $buildLicenses) {
+    Get-ChildItem -LiteralPath $buildLicenses -Directory | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $licenseDir -Recurse -Force
+    }
+}
 Copy-Item -LiteralPath (Join-Path $workspace 'assets/fonts/OFL-NotoSans.txt'),(Join-Path $workspace 'assets/fonts/OFL-NotoSansSC.txt') -Destination $licenseDir
 $prefix = Split-Path $QtBin -Parent
 $upstreamLicenses = Join-Path $prefix 'share/licenses'

@@ -10,7 +10,11 @@
 #include <QSet>
 #include <archive.h>
 #include <archive_entry.h>
+#if __has_include(<toml++/toml.hpp>)
 #include <toml++/toml.hpp>
+#else
+#include <toml++/toml.h>
+#endif
 
 #include <array>
 #include <memory>

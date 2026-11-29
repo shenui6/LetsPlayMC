@@ -22,7 +22,24 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
         raise ValueError("Output must be a new .app inside the workspace")
     destination.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["ditto", str(build / "LetsPlayMC.app"), str(destination)], check=True)
-    subprocess.run([str(deploy_tool), str(destination), "-always-overwrite"], check=True)
+    # Homebrew shares one plugin directory across Qt modules. Deploy only the
+    # Widgets app's plugins, avoiding PDF/QML/virtual-keyboard dependencies.
+    qtpaths = deploy_tool.parent / "qtpaths6"
+    if not qtpaths.exists():
+        qtpaths = deploy_tool.parent / "qtpaths"
+    plugin_root = Path(subprocess.check_output(
+        [str(qtpaths), "--query", "QT_INSTALL_PLUGINS"], text=True).strip())
+    plugins = []
+    for group in ("platforms", "styles", "imageformats", "tls", "networkinformation"):
+        for source in sorted((plugin_root / group).glob("*.dylib")):
+            if source.stem in ("libqpdf", "libqsvg"):
+                continue
+            target = destination / "Contents/PlugIns" / group / source.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source.resolve(), target)
+            plugins.append(target)
+    subprocess.run([str(deploy_tool), str(destination), "-always-overwrite", "-no-plugins",
+                    *[f"-executable={p}" for p in plugins]], check=True)
     frameworks = destination / "Contents/Frameworks"
     frameworks.mkdir(parents=True, exist_ok=True)
     pending = [p for p in destination.rglob("*") if p.is_file() and not p.is_symlink()]
@@ -62,7 +79,7 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
         shutil.copy2(ROOT / filename, resources / filename)
     for source in (ROOT / "assets/fonts").glob("OFL-*.txt"):
         shutil.copy2(source, licenses / source.name)
-    for formula in ("qt", "libarchive", "tomlplusplus", "yaml-cpp", "openssl@3", "pcre2", "zstd", "xz", "lz4", "brotli", "double-conversion", "harfbuzz", "freetype", "libpng"):
+    for formula in ("qtbase", "libarchive", "tomlplusplus", "yaml-cpp", "openssl@3", "pcre2", "zstd", "xz", "lz4", "brotli", "double-conversion", "harfbuzz", "freetype", "libpng"):
         result = subprocess.run(["brew", "--prefix", formula], capture_output=True, text=True)
         if result.returncode:
             continue
