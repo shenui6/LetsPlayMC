@@ -2,6 +2,7 @@
 #include <QStringList>
 struct CoreCapabilities {
     QString pluginApi,modLoader,evidence,mainClass;
+    QString gameVersion;
     bool valid=false;
 };
 struct PluginMetadata {

@@ -183,9 +183,17 @@ void ServerManager::json(const QUrl &url, JsonCallback callback) {
     connect(reply, &QNetworkReply::finished, this, [reply, data, callback] {
         data->append(reply->readAll());
         const auto error = reply->error();
+        const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto description = reply->errorString();
         reply->deleteLater();
-        if (error != QNetworkReply::NoError) { callback({}, "获取官方元数据失败：" + description); return; }
+        if (error != QNetworkReply::NoError) {
+            QString detail = description;
+            if (statusCode == 403) detail = "HTTP 403：上游暂时拒绝请求，可能触发了 GitHub API 限流";
+            else if (statusCode == 429) detail = "HTTP 429：请求过于频繁，请稍后重试";
+            else if (statusCode > 0) detail = QString("HTTP %1：%2").arg(statusCode).arg(description);
+            callback({}, "获取官方元数据失败：" + detail);
+            return;
+        }
         QJsonParseError parse;
         const auto doc = QJsonDocument::fromJson(*data, &parse);
         if (parse.error != QJsonParseError::NoError) { callback({}, "官方接口返回了无效的 JSON。"); return; }
@@ -205,7 +213,7 @@ void ServerManager::fetchVersions(const QString &core, bool snapshots) {
     auto done = [this, core, serial](QStringList versions, const QString &error = {}) {
         if (serial != m_fetchSerial) return;
         emit versionsReady(core, versions);
-        if (!error.isEmpty()) emit errorOccurred(error);
+        if (!error.isEmpty()) emit versionFetchFailed(core, error);
     };
     if (core == "vanilla") {
         ensureManifest([done, snapshots](const QJsonDocument &doc, const QString &error) {
@@ -597,6 +605,7 @@ void ServerManager::consumeOutput(const QString &id,QProcess *process,bool flush
         QByteArray line = pending.left(end); pending.remove(0,end+1);
         if (line.endsWith('\r')) line.chop(1);
         const QString decoded=QString::fromUtf8(line);emit logLine(id,decoded);
+        collectCommand(id,decoded);
         const auto list=QRegularExpression("(?:There are|共有|当前有)\\s*(\\d+).*?(?:online|在线)[^:：]*[:：]\\s*(.*)$",QRegularExpression::CaseInsensitiveOption).match(decoded);
         if(list.hasMatch()){QStringList names;if(list.captured(1).toInt()>0)names=list.captured(2).split(QRegularExpression("[,，]\\s*"),Qt::SkipEmptyParts);emit playersListed(id,names);}
     }
@@ -645,6 +654,7 @@ void ServerManager::start(const QString &id) {
         consumeOutput(id,process,true);
         emit logLine(id,QString("[LetsPlayMC] 服务端已退出，退出码 %1%2").arg(code).arg(status == QProcess::CrashExit?"（异常退出）":""));
         m_processes.remove(id); m_logBuffers.remove(id); process->deleteLater();
+        if(m_commandQueries.contains(id)){m_commandQueries.take(id).quiet->deleteLater();}
         emit runningChanged(id,false);
     });
     emit logLine(id,QString("[LetsPlayMC] 正在启动 %1 · %2 %3 · 最大内存 %4 MiB").arg(p->name,p->core,p->gameVersion).arg(p->memoryMb));
@@ -669,8 +679,47 @@ void ServerManager::sendCommand(const QString &id,const QString &command) {
     emit logLine(id,"> "+value);
 }
 
+bool ServerManager::requestCommands(const QString &id){
+    auto *process=m_processes.value(id);
+    if(!process||process->state()!=QProcess::Running)return false;
+    if(m_commandQueries.contains(id))return true;
+    auto *quiet=new QTimer(this);
+    quiet->setSingleShot(true);
+    quiet->setInterval(300);
+    if(process->write("help\n")<0){quiet->deleteLater();return false;}
+    m_commandQueries.insert(id,{quiet,{}});
+    connect(quiet,&QTimer::timeout,this,[this,id]{finishCommandQuery(id);});
+    QTimer::singleShot(4500,quiet,[this,id]{finishCommandQuery(id);});
+    return true;
+}
+
+void ServerManager::collectCommand(const QString &id,const QString &line){
+    auto query=m_commandQueries.find(id);
+    if(query==m_commandQueries.end())return;
+    static const QRegularExpression colors(QStringLiteral(R"(\x1b\[[0-9;]*m|\x{00a7}[0-9a-fk-orx])"),QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression prefix(R"(^\s*(?:\[[^\]\r\n]+\]\s*)+:[ \t]*)");
+    static const QRegularExpression usage(R"(^/([a-zA-Z0-9_.-]+(?::[a-zA-Z0-9_./-]+)?)(?:[ \t:]|$))");
+    QString message=line;
+    message.remove(colors);
+    message.remove(prefix);
+    const auto match=usage.match(message.trimmed());
+    if(!match.hasMatch())return;
+    if(query->names.size()<2048)query->names.insert(match.captured(1));
+    query->quiet->start();
+}
+
+void ServerManager::finishCommandQuery(const QString &id){
+    if(!m_commandQueries.contains(id))return;
+    const auto query=m_commandQueries.take(id);
+    query.quiet->stop();
+    query.quiet->deleteLater();
+    auto commands=query.names.values();
+    commands.sort(Qt::CaseInsensitive);
+    emit commandsListed(id,commands);
+}
+
 void ServerManager::importServer(ServerProfile p,const QString &jarPath,bool acceptEula) {
-    if(p.core=="custom"){const auto info=JarInspection::core(jarPath);if(!info.valid){emit errorOccurred(info.evidence);return;}p.pluginApi=info.pluginApi;p.modLoader=info.modLoader;p.coreEvidence=info.evidence;}
+    if(p.core=="custom"){const auto info=JarInspection::core(jarPath);if(!info.valid){emit errorOccurred(info.evidence);return;}if(!info.gameVersion.isEmpty())p.gameVersion=info.gameVersion;p.pluginApi=info.pluginApi;p.modLoader=info.modLoader;p.coreEvidence=info.evidence;}
     QFile source(jarPath);
     if (!source.open(QIODevice::ReadOnly) || !source.read(4).startsWith("PK")) { emit errorOccurred("请选择有效的服务端 JAR 文件。"); return; }
     if (source.size() > 2LL*1024*1024*1024) { emit errorOccurred("导入文件超过 2 GiB 限制。"); return; }

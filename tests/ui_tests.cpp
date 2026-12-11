@@ -12,6 +12,7 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -32,6 +33,7 @@
 #include <QListWidget>
 #include <QTableWidget>
 #include <QTcpServer>
+#include <iostream>
 
 static bool fixtureJar(const QString &path,const QMap<QString,QByteArray> &entries){
     archive *a=archive_write_new();archive_write_set_format_zip(a);
@@ -55,14 +57,75 @@ private slots:
         auto *logToggle=window.findChild<QPushButton *>("toggleFrpcLog");
         auto *logPanel=window.findChild<QWidget *>("frpcLogPanel");
         auto *frpcOutput=window.findChild<QPlainTextEdit *>("frpcConsoleOutput");
+        auto *serverOutput=window.findChild<QPlainTextEdit *>("consoleOutput");
+        QVERIFY(serverOutput);
         QVERIFY(tunnel);QVERIFY(logToggle);QVERIFY(logPanel);QVERIFY(frpcOutput);
         QCOMPARE(tunnel->text(),QString("开启隧道"));QVERIFY(!tunnel->isEnabled());
-        QCOMPARE(logToggle->text(),QString("展开 FRPC 日志"));QCOMPARE(frpcOutput->maximumHeight(),0);
+        QCOMPARE(logToggle->text(),QString("展开 FRPC 日志"));QVERIFY(logPanel->isHidden());
+        QCoreApplication::processEvents();
+        const int fullWidth=serverOutput->width();
         QTest::mouseClick(logToggle,Qt::LeftButton);
-        QTRY_COMPARE_WITH_TIMEOUT(frpcOutput->maximumHeight(),520,1500);
+        QTRY_VERIFY_WITH_TIMEOUT(frpcOutput->width()>100 && serverOutput->width()<fullWidth-100,1500);
         QCOMPARE(logToggle->text(),QString("收起 FRPC 日志"));
         QTest::mouseClick(logToggle,Qt::LeftButton);
-        QTRY_COMPARE_WITH_TIMEOUT(frpcOutput->maximumHeight(),0,1500);
+        QTRY_VERIFY_WITH_TIMEOUT(logPanel->isHidden(),1500);
+        QCOMPARE(serverOutput->width(),fullWidth);
+    }
+
+    void customCoreUsesItsOwnMinecraftVersion(){
+        QTemporaryDir temp;QVERIFY(temp.isValid());
+        const auto path=temp.filePath("server.jar");
+        QVERIFY(fixtureJar(path,{{"META-INF/MANIFEST.MF","Main-Class: example.Main\n"},
+                                 {"META-INF/versions.list","hash\t1.21.4\t1.21.4/server.jar\n"}}));
+        const auto unknown=temp.filePath("unknown.jar");
+        QVERIFY(fixtureJar(unknown,{{"META-INF/MANIFEST.MF","Main-Class: example.Main\n"}}));
+        MainWindow window(true);window.showPage(1);window.show();
+        auto *upload=window.findChild<QPushButton *>("uploadCoreButton");
+        auto *input=window.findChild<QLineEdit *>("customCorePath");
+        auto *versions=window.findChild<QComboBox *>("versionCombo");
+        auto *install=window.findChild<QPushButton *>("installButton");
+        QVERIFY(upload&&input&&versions&&install);
+        QVERIFY(!upload->isEnabled());QVERIFY(!input->isEnabled());
+        auto selectCore=[&](const QString &id){for(auto *button:window.findChildren<QPushButton *>("core"))if(button->property("coreId")==id){button->click();return true;}return false;};
+        QVERIFY(selectCore("custom"));QVERIFY(upload->isEnabled());QVERIFY(input->isEnabled());
+        QVERIFY(!versions->isEnabled());QVERIFY(!install->isEnabled());
+        input->setText(path);
+        QTRY_COMPARE(versions->currentText(),QString("1.21.4"));
+        QCOMPARE(versions->count(),1);QVERIFY(install->isEnabled());
+        input->setText(unknown);
+        auto *hint=window.findChild<QLabel *>("versionHint");QVERIFY(hint);
+        QTRY_VERIFY(hint->text().contains("未声明"));
+        QCOMPARE(versions->count(),0);QVERIFY(!install->isEnabled());
+        QVERIFY(selectCore("fabric"));QVERIFY(!upload->isEnabled());QVERIFY(versions->isEnabled());
+    }
+
+    void tabCompletesFromRunningServerOutput(){
+        QTemporaryDir temp;QVERIFY(temp.isValid());
+        const auto jar=temp.filePath("server.jar");
+        QVERIFY(fixtureJar(jar,{{"META-INF/MANIFEST.MF","Main-Class: example.Main\n"}}));
+        QTcpServer listener;QVERIFY(listener.listen(QHostAddress::AnyIPv4,0));
+        ServerProfile p;p.port=listener.serverPort();listener.close();
+        p.name="Console fixture";p.core="custom";p.gameVersion="1.21.4";p.directory=temp.path();
+        p.javaPath=QCoreApplication::applicationFilePath();
+        MainWindow window(true);window.show();window.showPage(3);
+        auto *manager=window.findChild<ServerManager *>();QVERIFY(manager);
+        manager->importServer(p,jar,true);
+        auto *servers=window.findChild<QComboBox *>("consoleServer");QVERIFY(servers);
+        auto *command=window.findChild<QLineEdit *>("consoleCommand");QVERIFY(command);
+        const auto id=manager->profiles().last().id;
+        servers->setCurrentIndex(servers->findData(id));
+        QSignalSpy run(manager,&ServerManager::runningChanged);
+        const auto cleanup=qScopeGuard([&]{
+            if(manager->isRunning(id)){manager->stop(id);QTest::qWaitFor([&]{return !manager->isRunning(id);},2000);}
+            if(!manager->isRunning(id))manager->removeProfile(id);
+        });
+        manager->start(id);QTRY_VERIFY(!run.isEmpty());QVERIFY(run.last()[1].toBool());
+        QApplication::setActiveWindow(&window);command->setFocus();
+        QTRY_VERIFY(command->hasFocus());
+        QTest::keyClicks(command,"/world");QTest::keyClick(command,Qt::Key_Tab);
+        QTRY_COMPARE(command->text(),QString("/world:reset"));
+        QTest::keyClick(command,Qt::Key_Tab);QCOMPARE(command->text(),QString("/world:save"));
+        manager->stop(id);QTRY_VERIFY(!manager->isRunning(id));
     }
 
     void navigationAndThemes() {
@@ -182,6 +245,25 @@ private slots:
         for(int i=0;i<table->topLevelItemCount();++i){auto *item=table->topLevelItem(i);if(item->text(1)=="仅客户端"){++clients;QVERIFY(item->flags().testFlag(Qt::ItemIsUserCheckable));QCOMPARE(item->checkState(0),Qt::Unchecked);}else if(item->checkState(0)==Qt::Checked)++checked;}
         QCOMPARE(clients,1);QCOMPARE(checked,2);
     }
+    void leafVersionRateLimitStaysInlineAndKeepsCachedVersions(){
+        QSettings().setValue("versions/leaf/releases",QStringList{"1.21.4","1.20.6"});
+        MainWindow window(true);window.showPage(1);window.show();
+        auto *manager=window.findChild<ServerManager *>();QVERIFY(manager);
+        bool selectedLeaf=false;
+        for(auto *core:window.findChildren<QPushButton *>("core"))if(core->property("coreId").toString()=="leaf"){core->click();selectedLeaf=true;break;}
+        QVERIFY(selectedLeaf);
+        auto *versions=window.findChild<QComboBox *>("versionCombo");QVERIFY(versions);
+        QTRY_VERIFY(versions->findText("1.21.4")>=0);
+        QVERIFY(QMetaObject::invokeMethod(manager,"versionFetchFailed",Qt::DirectConnection,
+                                          Q_ARG(QString,"leaf"),Q_ARG(QString,"HTTP 403")));
+        QCoreApplication::processEvents();
+        QVERIFY(!QApplication::activeModalWidget());
+        auto *hint=window.findChild<QLabel *>("versionHint");QVERIFY(hint);
+        QVERIFY(hint->text().contains("HTTP 403"));
+        QVERIFY(hint->text().contains("缓存"));
+        QSettings().remove("versions/leaf/releases");
+    }
+
     void portStatusUsesRealOccupancyAndAutomaticConfigurationApplies(){
         MainWindow window(true);window.showPage(1);window.show();
         QTcpServer listener;QVERIFY(listener.listen(QHostAddress::AnyIPv4,0));
@@ -245,6 +327,13 @@ private slots:
 };
 
 int main(int argc,char **argv){
+    if(argc>1&&QByteArray(argv[1])=="-Xms512M"){
+        for(std::string command;std::getline(std::cin,command);){
+            if(command=="help")std::cout<<"[12:00:00 INFO]: /world:save [name]\n[12:00:00] [Server thread/INFO]: /world:reset\n"<<std::flush;
+            if(command=="stop")break;
+        }
+        return 0;
+    }
     QApplication app(argc,argv);QStandardPaths::setTestModeEnabled(true);
     QFontDatabase::addApplicationFont(":/assets/fonts/NotoSans.ttf");QFontDatabase::addApplicationFont(":/assets/fonts/NotoSansSC-VF.ttf");
     app.setOrganizationName("LetsPlayMC-ui-tests");app.setApplicationName("ui-"+QString::number(app.applicationPid()));

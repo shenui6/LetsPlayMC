@@ -8,7 +8,7 @@
 #include "serverquery.h"
 #include "updater.h"
 
-class QParallelAnimationGroup; class QPropertyAnimation; class QStackedWidget; class QPushButton; class QComboBox; class QLineEdit;
+class QParallelAnimationGroup; class QVariantAnimation; class QStackedWidget; class QPushButton; class QComboBox; class QLineEdit;
 class QSpinBox; class QCheckBox; class QLabel; class QProgressBar; class QDialog;
 class QTreeWidget; class QPlainTextEdit; class QButtonGroup; class QVBoxLayout;
 class QTimer;class QListWidget;
@@ -44,6 +44,7 @@ private:
     void pollServer();void displayStatus(const ServerStatus &);
     bool confirmCompatibility(const QString &file,const QString &warning,bool plugin);
     QString selectedConsoleId() const;
+    bool completeCommand(bool request=true);
     void refreshFrpcControls(); void toggleFrpc(); void appendFrpcLog(const QString &text);
     void message(const QString &text, bool error = false);
     ServerProfile profile(const QString &id) const;
@@ -59,6 +60,10 @@ private:
     QString m_core="fabric";
     QList<ModInfo> m_mods;
     QMap<QString,QStringList> m_logs;
+    QMap<QString,QStringList> m_serverCommands;
+    QString m_pendingCommandServer,m_pendingCommandText;
+    QStringList m_commandMatches;
+    qsizetype m_commandMatchIndex=0;
     Ui::Surface *m_surface=nullptr;
     Ui::Hero *m_hero=nullptr;
     QWidget *m_titlebar=nullptr, *m_sidebar=nullptr, *m_serverContainer=nullptr, *m_navContainer=nullptr;
@@ -79,6 +84,9 @@ private:
     QLineEdit *m_searchMods=nullptr, *m_command=nullptr, *m_defaultJava=nullptr;
     QLineEdit *m_serverSearch=nullptr;
     QLineEdit *m_customJar=nullptr;
+    QPushButton *m_uploadCore=nullptr;
+    QString m_customGameVersion,m_customVersionHint;
+    int m_coreScanSerial=0;
     QSpinBox *m_memory=nullptr, *m_port=nullptr, *m_players=nullptr;
     QSpinBox *m_viewDistance=nullptr,*m_simulationDistance=nullptr;
     QCheckBox *m_eula=nullptr, *m_snapshots=nullptr;
@@ -106,8 +114,8 @@ private:
     QMap<QString,int> m_playerCounts;
     QSet<QString> m_forcedDetailSections;
     QPlainTextEdit *m_console=nullptr, *m_frpcConsole=nullptr;
-    QWidget *m_frpcLogPanel=nullptr;
-    QPropertyAnimation *m_frpcLogAnimation=nullptr;
+    QWidget *m_consoleLogArea=nullptr,*m_frpcLogPanel=nullptr;
+    QVariantAnimation *m_frpcLogAnimation=nullptr;
     QPushButton *m_frpcToggle=nullptr, *m_frpcLogToggle=nullptr;
     QProcess *m_frpcProcess=nullptr;
     QMap<QString,QStringList> m_frpcLogs;

@@ -6,7 +6,9 @@
 #include <QList>
 #include <QNetworkAccessManager>
 #include <QProcess>
+#include <QSet>
 #include <QStringList>
+#include <QTimer>
 #include <functional>
 #include <QImage>
 
@@ -31,6 +33,7 @@ public:
     void start(const QString &id);
     void stop(const QString &id);
     void sendCommand(const QString &id, const QString &command);
+    bool requestCommands(const QString &id);
     void backup(const QString &id);
     void importServer(ServerProfile profile, const QString &jarPath, bool acceptEula);
     bool updateProfile(ServerProfile profile);
@@ -38,6 +41,7 @@ public:
     static QImage normalizedIcon(const QString &path,QString *error=nullptr);
 signals:
     void versionsReady(QString core, QStringList versions);
+    void versionFetchFailed(QString core, QString message);
     void installationProgress(int percent, QString message);
     void installFinished(QString id, bool ok, QString message);
     void logLine(QString id, QString line);
@@ -46,13 +50,16 @@ signals:
     void errorOccurred(QString message);
     void busyChanged(bool busy);
     void playersListed(QString id,QStringList players);
+    void commandsListed(QString id,QStringList commands);
 private:
+    struct CommandQuery { QTimer *quiet=nullptr; QSet<QString> names; };
     using JsonCallback = std::function<void(const QJsonDocument &, const QString &)>;
     using Done = std::function<void(const QString &)>;
     QNetworkAccessManager m_network;
     QList<ServerProfile> m_profiles;
     QHash<QString, QProcess *> m_processes;
     QHash<QString, QByteArray> m_logBuffers;
+    QHash<QString,CommandQuery> m_commandQueries;
     QHash<QString, QJsonObject> m_launch;
     QJsonObject m_manifest;
     bool m_busy = false;
@@ -73,4 +80,6 @@ private:
     bool writeConfiguration(const ServerProfile &profile, QString *error);
     QString prepareProfile(ServerProfile &profile, bool acceptEula);
     void consumeOutput(const QString &id, QProcess *process, bool flush = false);
+    void collectCommand(const QString &id,const QString &line);
+    void finishCommandQuery(const QString &id);
 };

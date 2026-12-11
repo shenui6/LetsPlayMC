@@ -143,7 +143,7 @@ QString styleSheet(bool dark, const QString &accentColor) {
         QPushButton:pressed { background:%4; }
         QPushButton:disabled { color:%3; background:%7; border-color:%4; }
         QPushButton[primary="true"] { background:%6; color:%9; border:1px solid %6; }
-        QPushButton[primary="true"]:hover { background:%11; border-color:%11; color:%13; }
+        QPushButton[primary="true"]:hover { background:%11; border-color:%10; color:%13; }
         QPushButton[primary="true"]:disabled { background:%4; border-color:%4; color:%3; }
         QPushButton[danger="true"] { color:#df727b; }
         QPushButton#nav { background:transparent; border:none; text-align:left; padding:13px 17px; border-radius:7px; font-size:14px; }
