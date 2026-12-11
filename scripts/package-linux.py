@@ -29,6 +29,11 @@ def package(build: Path, destination: Path) -> None:
     library_dir.mkdir()
     executable = binary_dir / "LetsPlayMC"
     shutil.copy2(build / "LetsPlayMC", executable)
+    frpc = build / "frpc/frpc"
+    if not frpc.is_file():
+        raise RuntimeError("Verified bundled FRPC is missing from build/frpc/frpc")
+    shutil.copy2(frpc, binary_dir / "frpc")
+    (binary_dir / "frpc").chmod(0o755)
     qtpaths = shutil.which("qtpaths6") or "/usr/lib/qt6/bin/qtpaths"
     plugins = Path(subprocess.check_output([qtpaths, "--query", "QT_INSTALL_PLUGINS"], text=True).strip())
     plugin_types = ("platforms", "imageformats", "iconengines", "styles", "tls", "networkinformation",
@@ -79,6 +84,7 @@ exec "$HERE/bin/LetsPlayMC" "$@"
         shutil.copy2(ROOT / filename, destination / filename)
     licenses = destination / "third-party-licenses"
     licenses.mkdir()
+    shutil.copy2(ROOT / "assets/FRP-LICENSE", licenses / "FRP-LICENSE.txt")
     for source in (ROOT / "assets/fonts").glob("OFL-*.txt"):
         shutil.copy2(source, licenses / source.name)
     packages = {"libtomlplusplus-dev", "libyaml-cpp-dev", "qt6-base-dev", "qt6-wayland"}

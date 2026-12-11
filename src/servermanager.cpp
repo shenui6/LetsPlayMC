@@ -17,6 +17,8 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QSettings>
+#include <QElapsedTimer>
 #include <QUuid>
 #include <QVersionNumber>
 #include <QXmlStreamReader>
@@ -137,6 +139,8 @@ void ServerManager::load() {
         ServerProfile p;
         p.id = o["id"].toString(); p.name = o["name"].toString();
         p.gameVersion = o["gameVersion"].toString(); p.core = o["core"].toString();
+        p.createdAt = o["createdAt"].toString();
+        if (p.createdAt.isEmpty()) p.createdAt = QFileInfo(o["directory"].toString()).birthTime().toUTC().toString(Qt::ISODate);
         p.directory = o["directory"].toString(); p.javaPath = o["javaPath"].toString("java");
         p.motd = o["motd"].toString("A Minecraft server");
         p.memoryMb = qBound(512, o["memoryMb"].toInt(4096), 131072);
@@ -156,7 +160,7 @@ bool ServerManager::save() {
     if (!QDir().mkpath(dataDirectory())) { emit errorOccurred("无法创建应用数据目录。"); return false; }
     QJsonArray list;
     for (const auto &p : m_profiles) {
-        list << QJsonObject{{"id",p.id},{"name",p.name},{"gameVersion",p.gameVersion},{"core",p.core},
+        list << QJsonObject{{"id",p.id},{"name",p.name},{"gameVersion",p.gameVersion},{"core",p.core},{"createdAt",p.createdAt},
             {"directory",p.directory},{"javaPath",p.javaPath},{"memoryMb",p.memoryMb}, {"port",p.port},
             {"maxPlayers",p.maxPlayers},{"motd",p.motd},{"installed",p.installed},{"onlineMode",p.onlineMode},
             {"pluginApi",p.pluginApi},{"modLoader",p.modLoader},{"coreEvidence",p.coreEvidence},{"iconPath",p.iconPath},
@@ -282,45 +286,36 @@ void ServerManager::fetchVersions(const QString &core, bool snapshots) {
 void ServerManager::download(const QUrl &url, const QString &path, const QByteArray &expectedHash,
                              const QString &algorithm, Done callback) {
     if (url.scheme() != "https" || url.host().isEmpty()) { callback("拒绝非 HTTPS 下载地址。"); return; }
-    auto file = std::make_shared<QSaveFile>(path);
-    if (!file->open(QIODevice::WriteOnly)) { callback("无法写入下载目录："+file->errorString()); return; }
-    const auto method = algorithm == "sha1" ? QCryptographicHash::Sha1 :
-                        algorithm == "md5" ? QCryptographicHash::Md5 : QCryptographicHash::Sha256;
-    auto hash = std::make_shared<QCryptographicHash>(method);
-    auto size = std::make_shared<qint64>(0);
-    auto failed = std::make_shared<QString>();
-    auto prefix = std::make_shared<QByteArray>();
-    auto *reply = m_network.get(request(url));
-    auto consume = [reply,file,hash,size,failed,prefix] {
-        const auto bytes = reply->readAll();
-        *size += bytes.size();
-        if (prefix->size() < 4) prefix->append(bytes.left(4-prefix->size()));
-        if (*size > 2LL*1024*1024*1024) { *failed = "文件超过 2 GiB 下载限制。"; reply->abort(); return; }
-        if (file->write(bytes) != bytes.size()) { *failed = "磁盘写入失败。"; reply->abort(); return; }
-        hash->addData(bytes);
+    QSettings settings; const int preference=settings.value("core/sourcePreference",0).toInt();
+    auto candidates=std::make_shared<QStringList>(); const QString original=url.toString(QUrl::FullyEncoded);
+    if(preference!=1){for(const auto &line:settings.value("core/mirrors").toStringList()){const auto templ=line.trimmed();if(templ.isEmpty()||!templ.contains("{url}"))continue;QString target=templ;target.replace("{url}",QString::fromLatin1(QUrl::toPercentEncoding(original)));QUrl parsed(target);if(parsed.scheme()=="https"&&!parsed.host().isEmpty())candidates->append(target);}}
+    candidates->append(original);candidates->removeDuplicates();
+    auto beginDownload=std::make_shared<std::function<void(int)>>();
+    *beginDownload=[this,candidates,path,expectedHash,algorithm,callback,beginDownload](int index){
+        if(index>=candidates->size()){callback("所有核心下载源均失败或未通过官方摘要校验。");return;}
+        const QUrl source((*candidates)[index]);
+        auto file=std::make_shared<QSaveFile>(path);if(!file->open(QIODevice::WriteOnly)){callback("无法写入下载目录："+file->errorString());return;}
+        const auto method=algorithm=="sha1"?QCryptographicHash::Sha1:algorithm=="md5"?QCryptographicHash::Md5:QCryptographicHash::Sha256;
+        auto hash=std::make_shared<QCryptographicHash>(method);auto size=std::make_shared<qint64>(0);auto failed=std::make_shared<QString>();auto prefix=std::make_shared<QByteArray>();
+        auto *reply=m_network.get(request(source));
+        auto consume=[reply,file,hash,size,failed,prefix]{const auto bytes=reply->readAll();*size+=bytes.size();if(prefix->size()<4)prefix->append(bytes.left(4-prefix->size()));if(*size>2LL*1024*1024*1024){*failed="文件超过 2 GiB 下载限制。";reply->abort();return;}if(file->write(bytes)!=bytes.size()){*failed="磁盘写入失败。";reply->abort();return;}hash->addData(bytes);};
+        connect(reply,&QIODevice::readyRead,this,consume);
+        connect(reply,&QNetworkReply::downloadProgress,this,[this,index,total=candidates->size()](qint64 received,qint64 totalBytes){const int percent=totalBytes>0?int(qMin<qint64>(90,received*80/totalBytes+10)):-1;emit installationProgress(percent,totalBytes>0?QString("正在下载（来源 %1/%2）· %3 / %4 MiB").arg(index+1).arg(total).arg(received/1048576).arg(totalBytes/1048576):QString("正在尝试下载源 %1/%2…").arg(index+1).arg(total));});
+        connect(reply,&QNetworkReply::finished,this,[this,reply,file,hash,size,failed,prefix,expectedHash,consume,callback,index,beginDownload]{
+            consume();QString error=*failed;if(error.isEmpty()&&reply->error()!=QNetworkReply::NoError)error="下载失败："+reply->errorString();if(error.isEmpty()&&(*size<4||!prefix->startsWith("PK")))error="下载内容不是有效的 JAR / ZIP 文件。";if(error.isEmpty()&&!expectedHash.isEmpty()&&hash->result().toHex().toLower()!=expectedHash.toLower())error="文件校验失败，下载内容与官方摘要不符。";if(error.isEmpty()&&!file->commit())error="无法保存下载文件："+file->errorString();if(!error.isEmpty())file->cancelWriting();reply->deleteLater();
+            if(error.isEmpty()){callback({});return;}if(error.contains("磁盘写入")||error.contains("无法保存")){callback(error);return;}emit installationProgress(-1,error+" 正在尝试下一个下载源…");(*beginDownload)(index+1);
+        });
     };
-    connect(reply, &QIODevice::readyRead, this, consume);
-    connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received,qint64 total) {
-        int percent = total > 0 ? int(qMin<qint64>(90, received*80/total + 10)) : -1;
-        emit installationProgress(percent, total > 0 ? QString("正在下载 · %1 / %2 MiB").arg(received/1048576).arg(total/1048576) : "正在下载服务端文件…");
-    });
-    connect(reply, &QNetworkReply::finished, this, [reply,file,hash,size,failed,prefix,expectedHash,consume,callback] {
-        consume();
-        QString error = *failed;
-        if (error.isEmpty() && reply->error() != QNetworkReply::NoError) error = "下载失败："+reply->errorString();
-        if (error.isEmpty() && (*size < 4 || !prefix->startsWith("PK"))) error = "下载内容不是有效的 JAR / ZIP 文件。";
-        if (error.isEmpty() && !expectedHash.isEmpty() && hash->result().toHex().toLower() != expectedHash.toLower()) error = "文件校验失败，下载内容与官方摘要不符。";
-        if (error.isEmpty() && !file->commit()) error = "无法保存下载文件："+file->errorString();
-        if (!error.isEmpty()) file->cancelWriting();
-        reply->deleteLater();
-        callback(error);
-    });
+    if(preference!=0||candidates->size()<2){(*beginDownload)(0);return;}
+    auto ranked=std::make_shared<QList<QPair<qint64,QString>>>();auto remaining=std::make_shared<int>(candidates->size());
+    for(const auto &candidate:*candidates){QNetworkRequest probeRequest{QUrl(candidate)};probeRequest.setTransferTimeout(12000);auto *probe=m_network.head(probeRequest);probe->setProperty("probeStarted",QDateTime::currentMSecsSinceEpoch());connect(probe,&QNetworkReply::finished,this,[probe,ranked,remaining,candidates,beginDownload]{const int code=probe->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();const qint64 elapsed=QDateTime::currentMSecsSinceEpoch()-probe->property("probeStarted").toLongLong();const QString source=probe->request().url().toString(QUrl::FullyEncoded);ranked->append({code>=200&&code<500?elapsed:1000000+elapsed,source});probe->deleteLater();if(--(*remaining)==0){std::sort(ranked->begin(),ranked->end(),[](const auto&a,const auto&b){return a.first<b.first;});QStringList ordered;for(const auto &entry:*ranked)ordered<<entry.second;for(const auto &entry:*candidates)if(!ordered.contains(entry))ordered<<entry;*candidates=ordered;(*beginDownload)(0);}});}
 }
 
 QString ServerManager::prepareProfile(ServerProfile &p, bool acceptEula) {
     if (m_busy) return "已有任务正在进行，请稍后再试。";
     if (!acceptEula) return "请先阅读并同意 Minecraft EULA。";
     if (p.name.trimmed().isEmpty() || p.gameVersion.isEmpty()) return "请填写服务端名称并选择游戏版本。";
+    if (p.createdAt.isEmpty()) p.createdAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     bool known = p.core=="custom";
     for (const auto &core : coreCatalog()) if (core.id == p.core) known = true;
     if (!known) return "请选择有效的服务端核心。";
@@ -689,7 +684,7 @@ void ServerManager::importServer(ServerProfile p,const QString &jarPath,bool acc
 }
 
 QImage ServerManager::normalizedIcon(const QString &path,QString *error){QImageReader reader(path);reader.setAutoTransform(true);const QSize size=reader.size();if(!size.isValid()||qint64(size.width())*size.height()>32LL*1024*1024){if(error)*error="图标无效或分辨率过大（最多 3200 万像素）";return {};}const QImage image=reader.read();if(image.isNull()){if(error)*error="图标读取失败："+reader.errorString();return {};}const auto scaled=image.scaled(64,64,Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation);return scaled.copy((scaled.width()-64)/2,(scaled.height()-64)/2,64,64);}
-bool ServerManager::updateProfile(ServerProfile p){auto *current=find(p.id);if(!current){emit errorOccurred("服务器不存在");return false;}if(m_busy||isRunning(p.id)){emit errorOccurred("请停止服务器并等待当前任务完成后编辑");return false;}if(p.name.trimmed().isEmpty()||p.memoryMb<512||p.memoryMb>65536||p.port<1||p.port>65535||p.maxPlayers<1||p.viewDistance<2||p.viewDistance>32||p.simulationDistance<2||p.simulationDistance>32){emit errorOccurred("服务器配置不完整或超出有效范围");return false;}p.directory=current->directory;p.installed=current->installed;p.core=current->core;p.pluginApi=current->pluginApi;p.modLoader=current->modLoader;p.coreEvidence=current->coreEvidence;
+bool ServerManager::updateProfile(ServerProfile p){auto *current=find(p.id);if(!current){emit errorOccurred("服务器不存在");return false;}if(m_busy||isRunning(p.id)){emit errorOccurred("请停止服务器并等待当前任务完成后编辑");return false;}if(p.name.trimmed().isEmpty()||p.memoryMb<512||p.memoryMb>65536||p.port<1||p.port>65535||p.maxPlayers<1||p.viewDistance<2||p.viewDistance>32||p.simulationDistance<2||p.simulationDistance>32){emit errorOccurred("服务器配置不完整或超出有效范围");return false;}p.directory=current->directory;p.createdAt=current->createdAt;p.installed=current->installed;p.core=current->core;p.pluginApi=current->pluginApi;p.modLoader=current->modLoader;p.coreEvidence=current->coreEvidence;
     QString error;if(!writeConfiguration(p,&error)){emit errorOccurred(error);return false;}if(!p.iconPath.isEmpty())p.iconPath=p.directory+"/server-icon.png";const auto previous=*current;*current=p;if(!save()){*current=previous;return false;}emit profilesChanged();return true;}
 bool ServerManager::removeProfile(const QString &id){if(m_busy||isRunning(id)){emit errorOccurred("请先停止服务器再从列表删除");return false;}const auto previous=m_profiles;for(qsizetype i=0;i<m_profiles.size();++i)if(m_profiles[i].id==id){m_profiles.removeAt(i);if(!save()){m_profiles=previous;return false;}m_launch.remove(id);emit profilesChanged();return true;}return false;}
 void ServerManager::backup(const QString &id) {

@@ -10,6 +10,9 @@ $destination = [IO.Path]::GetFullPath((Join-Path $workspace $OutputDir))
 if (-not $destination.StartsWith($workspace + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Output must be inside the project workspace.' }
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 Copy-Item -LiteralPath (Join-Path $build 'LetsPlayMC.exe') -Destination $destination
+$frpc = Join-Path $build 'frpc/frpc.exe'
+if (-not (Test-Path -LiteralPath $frpc)) { throw 'Verified bundled FRPC is missing from build/frpc/frpc.exe' }
+Copy-Item -LiteralPath $frpc -Destination (Join-Path $destination 'frpc.exe')
 & (Join-Path $QtBin 'windeployqt6.exe') --release --no-translations --no-system-d3d-compiler --no-opengl-sw (Join-Path $destination 'LetsPlayMC.exe')
 if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed' }
 # Walk PE imports to include libarchive, TOML, TLS and compression libraries.
@@ -35,6 +38,7 @@ while ($queue.Count) {
 Copy-Item -LiteralPath (Join-Path $workspace 'LICENSE'),(Join-Path $workspace 'README.md'),(Join-Path $workspace 'THIRD_PARTY_NOTICES.md') -Destination $destination
 $licenseDir = Join-Path $destination 'third-party-licenses'
 New-Item -ItemType Directory -Force -Path $licenseDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $workspace 'assets/FRP-LICENSE') -Destination (Join-Path $licenseDir 'FRP-LICENSE.txt')
 $buildLicenses = Join-Path $build 'third-party-licenses'
 if (Test-Path -LiteralPath $buildLicenses) {
     Get-ChildItem -LiteralPath $buildLicenses -Directory | ForEach-Object {

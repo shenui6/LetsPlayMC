@@ -3,13 +3,16 @@
 #include "modscanner.h"
 #include <QMainWindow>
 #include <QMap>
+#include <QProcess>
 #include "javadiscovery.h"
 #include "serverquery.h"
+#include "updater.h"
 
-class QStackedWidget; class QPushButton; class QComboBox; class QLineEdit;
-class QSpinBox; class QCheckBox; class QLabel; class QProgressBar;
+class QParallelAnimationGroup; class QPropertyAnimation; class QStackedWidget; class QPushButton; class QComboBox; class QLineEdit;
+class QSpinBox; class QCheckBox; class QLabel; class QProgressBar; class QDialog;
 class QTreeWidget; class QPlainTextEdit; class QButtonGroup; class QVBoxLayout;
 class QTimer;class QListWidget;
+class QTableWidget; class QLineEdit;
 namespace Ui { class Surface; class Hero; }
 
 class MainWindow final : public QMainWindow {
@@ -27,8 +30,11 @@ protected:
 private:
     QWidget *homePage(); QWidget *createPage(); QWidget *modsPage();
     QWidget *consolePage(); QWidget *settingsPage(); QWidget *aboutPage();
+    QWidget *serverListPage(); QWidget *serverPropertiesPage(); QWidget *tunnelPage();
     void rebuildServers(); void updateProfiles(); void updateCore();
-    void refreshVersions(); void installServer();
+    void setThemeMode(const QString &mode, bool persist = true); void applyTheme(bool dark);
+    void rebuildNavigation(); void filterServerList(); void openServerDetail(const QString &id); void probeNextServer();
+    void refreshVersions(); void installServer(); void checkFrpProvider(); void openFrpPortal(bool login); void configureTunnel(bool force=false);
     void scanMods(const QStringList &files); void renderMods(); void importMods();
     void chooseJava(QLineEdit *target); void openDirectory(const QString &path);
     void discoverJava(QLineEdit *target);
@@ -38,11 +44,13 @@ private:
     void pollServer();void displayStatus(const ServerStatus &);
     bool confirmCompatibility(const QString &file,const QString &warning,bool plugin);
     QString selectedConsoleId() const;
+    void refreshFrpcControls(); void toggleFrpc(); void appendFrpcLog(const QString &text);
     void message(const QString &text, bool error = false);
     ServerProfile profile(const QString &id) const;
+    void startUpdateDownload(); void ensureUpdateProgressDialog();
 
     ServerManager m_manager;
-    bool m_dark=false, m_offline=false, m_scanning=false;
+    bool m_dark=false, m_offline=false, m_scanning=false, m_loadingTunnel=false;
     bool m_importing=false,m_javaScanning=false;
     QString m_editId,m_iconSource,m_queryId;
     QList<JavaRuntime> m_runtimes;
@@ -53,28 +61,56 @@ private:
     QMap<QString,QStringList> m_logs;
     Ui::Surface *m_surface=nullptr;
     Ui::Hero *m_hero=nullptr;
-    QWidget *m_titlebar=nullptr, *m_sidebar=nullptr, *m_serverContainer=nullptr;
+    QWidget *m_titlebar=nullptr, *m_sidebar=nullptr, *m_serverContainer=nullptr, *m_navContainer=nullptr;
     QVBoxLayout *m_serverLayout=nullptr;
+    QVBoxLayout *m_sidebarLayout=nullptr,*m_navLayout=nullptr;
     QStackedWidget *m_pages=nullptr;
     QButtonGroup *m_nav=nullptr, *m_cores=nullptr;
     QLabel *m_pageCaption=nullptr, *m_globalStatus=nullptr, *m_coreDescription=nullptr;
     QLabel *m_versionHint=nullptr, *m_progressLabel=nullptr, *m_modSummary=nullptr;
     QLabel *m_instanceCount=nullptr;
+    QLabel *m_detailName=nullptr,*m_detailCore=nullptr,*m_detailStatus=nullptr;
     QLabel *m_portStatus=nullptr,*m_logoPreview=nullptr,*m_autoAdvice=nullptr,*m_editBanner=nullptr,*m_customCoreInfo=nullptr;
     QLabel *m_liveMotd=nullptr,*m_liveIcon=nullptr,*m_liveState=nullptr,*m_playerSource=nullptr;
     QListWidget *m_onlinePlayers=nullptr;
     QComboBox *m_versions=nullptr, *m_modTarget=nullptr, *m_modFilter=nullptr, *m_consoleTarget=nullptr;
+    QComboBox *m_accentColor=nullptr;
     QLineEdit *m_name=nullptr, *m_directory=nullptr, *m_java=nullptr, *m_motd=nullptr;
     QLineEdit *m_searchMods=nullptr, *m_command=nullptr, *m_defaultJava=nullptr;
+    QLineEdit *m_serverSearch=nullptr;
     QLineEdit *m_customJar=nullptr;
     QSpinBox *m_memory=nullptr, *m_port=nullptr, *m_players=nullptr;
     QSpinBox *m_viewDistance=nullptr,*m_simulationDistance=nullptr;
     QCheckBox *m_eula=nullptr, *m_snapshots=nullptr;
     QCheckBox *m_onlineMode=nullptr;
+    QCheckBox *m_autoUpdates=nullptr,*m_devUpdates=nullptr;
+    QComboBox *m_updateSource=nullptr;
+    QPlainTextEdit *m_mirrorList=nullptr;
+    QLabel *m_updateStatus=nullptr,*m_updateDialogStatus=nullptr;
+    QDialog *m_updateDialog=nullptr; QProgressBar *m_updateDownloadProgress=nullptr; QPushButton *m_updateDialogClose=nullptr;
+    Updater *m_updater=nullptr;
+    QComboBox *m_frpProvider=nullptr,*m_tunnelProvider=nullptr;
+    QLabel *m_frpStatus=nullptr,*m_tunnelStatus=nullptr;
+    QLineEdit *m_tunnelHost=nullptr; QSpinBox *m_tunnelRemotePort=nullptr,*m_tunnelLocalPort=nullptr;
+    QPushButton *m_downloadUpdate=nullptr;
     QPushButton *m_cancelEdit=nullptr,*m_saveEdit=nullptr;
     QPushButton *m_install=nullptr, *m_refresh=nullptr, *m_modImport=nullptr, *m_modAdd=nullptr;
-    QPushButton *m_lightButton=nullptr, *m_darkButton=nullptr;
+    QPushButton *m_lightButton=nullptr, *m_darkButton=nullptr, *m_systemThemeButton=nullptr;
+    QWidget *m_themeTransition=nullptr; QParallelAnimationGroup *m_themeAnimation=nullptr;
+    QString m_themeModeValue="system", m_accentValue="#66b2ff";
     QProgressBar *m_progress=nullptr;
     QTreeWidget *m_modTable=nullptr;
-    QPlainTextEdit *m_console=nullptr;
+    QTableWidget *m_serverTable=nullptr;
+    QListWidget *m_coreFilters=nullptr;
+    QString m_selectedServerId,m_serverCoreFilter="all",m_detailSection="properties",m_listProbeId; QStringList m_pendingListQueries;
+    QMap<QString,int> m_playerCounts;
+    QSet<QString> m_forcedDetailSections;
+    QPlainTextEdit *m_console=nullptr, *m_frpcConsole=nullptr;
+    QWidget *m_frpcLogPanel=nullptr;
+    QPropertyAnimation *m_frpcLogAnimation=nullptr;
+    QPushButton *m_frpcToggle=nullptr, *m_frpcLogToggle=nullptr;
+    QProcess *m_frpcProcess=nullptr;
+    QMap<QString,QStringList> m_frpcLogs;
+    QString m_frpcServerId; bool m_frpcLogExpanded=false;
+    QLineEdit *m_frpcConfig=nullptr;
 };

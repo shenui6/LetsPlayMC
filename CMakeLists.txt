@@ -42,7 +42,8 @@ add_library(letsplay_core STATIC
     src/jarinspection.cpp src/jarinspection.h
     src/autoconfig.cpp src/autoconfig.h
     src/serverquery.cpp src/serverquery.h
-    src/extensioncheck.cpp src/extensioncheck.h)
+    src/extensioncheck.cpp src/extensioncheck.h
+    src/updater.cpp src/updater.h)
 target_include_directories(letsplay_core PUBLIC src)
 target_compile_definitions(letsplay_core PUBLIC LETSPLAYMC_VERSION="${LETSPLAYMC_VERSION}")
 target_link_libraries(letsplay_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent
@@ -82,6 +83,7 @@ endif()
 include(GNUInstallDirs)
 install(TARGETS LetsPlayMC BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/LetsPlayMC)
+install(FILES assets/FRP-LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/LetsPlayMC/third-party-licenses RENAME FRP-LICENSE.txt)
 install(FILES assets/fonts/OFL-NotoSans.txt assets/fonts/OFL-NotoSansSC.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/LetsPlayMC/third-party-licenses)
 if(UNIX AND NOT APPLE)
     install(FILES packaging/io.shenshui6.LetsPlayMC.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

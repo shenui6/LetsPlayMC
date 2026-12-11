@@ -2,13 +2,19 @@
 #include <QFrame>
 #include <QIcon>
 #include <QWidget>
+#include <QProxyStyle>
 
 namespace Ui {
+class NaiveUIStyle final : public QProxyStyle {
+public:
+    NaiveUIStyle();
+    int pixelMetric(PixelMetric metric, const QStyleOption *option = nullptr, const QWidget *widget = nullptr) const override;
+};
 enum class Symbol { Cube, Home, Plus, Mods, Console, Settings, Info, Sun, Moon, Arrow,
                     Folder, Play, Stop, Refresh, Check, Close, Minimize, Maximize,
                     Download, External, Back, Backup, Search };
 QIcon icon(Symbol symbol, const QColor &color, int size = 20);
-QString styleSheet(bool dark);
+QString styleSheet(bool dark, const QString &accent = QStringLiteral("#18a058"));
 QFrame *card(QWidget *parent = nullptr);
 class Hero final : public QWidget {
 public:

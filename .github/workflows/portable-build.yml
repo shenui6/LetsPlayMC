@@ -33,6 +33,9 @@ jobs:
             mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
             mingw-w64-x86_64-qt6-base mingw-w64-x86_64-libarchive
             mingw-w64-x86_64-yaml-cpp
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
       - name: Configure and build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLETSPLAYMC_VERSION="$APP_VERSION"
@@ -42,6 +45,9 @@ jobs:
       - name: Locate Qt
         id: qt
         run: echo "bin=$(cygpath -m /mingw64/bin)" >> "$GITHUB_OUTPUT"
+      - name: Fetch verified FRPC
+        shell: pwsh
+        run: python scripts/fetch-frpc.py --target-os windows --arch amd64 --output build/frpc/frpc.exe
       - name: Collect portable dependencies
         shell: pwsh
         env:
@@ -85,6 +91,8 @@ jobs:
           cmake --build build --parallel 3
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Fetch verified FRPC
+        run: python3 scripts/fetch-frpc.py --target-os darwin --arch "$(uname -m)" --output build/frpc/frpc
       - name: Collect portable dependencies and sign ad hoc
         run: python3 scripts/package-macos.py --deploy-tool "$(brew --prefix qtbase)/bin/macdeployqt"
       - name: Verify launch and archive app
@@ -124,6 +132,8 @@ jobs:
           cmake --build build --parallel 2
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Fetch verified FRPC
+        run: python3 scripts/fetch-frpc.py --target-os linux --arch amd64 --output build/frpc/frpc
       - name: Collect portable dependencies
         run: python3 scripts/package-linux.py
       - name: Verify launch and archive

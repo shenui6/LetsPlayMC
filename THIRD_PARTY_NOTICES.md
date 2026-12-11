@@ -19,3 +19,8 @@ Minecraft 服务端、Fabric、Forge、NeoForge、Paper、Purpur、Leaf 与用�
 界面仅参考 PCL 的导航和卡片布局习惯，没有包含 PCL 的源码、图标、背景或标识。程序中的立方体图标与场景均由本项目代码独立绘制。
 
 字体原始许可位于 `assets/fonts/OFL-NotoSans.txt` 与 `OFL-NotoSansSC.txt`，打包时复制到 `third-party-licenses`。Java 发现参考 PCL2 公开设计思路，检测代码独立实现，没有引入 PCL2 源码。
+
+
+## FRP / FRPC
+
+Portable builds bundle the `frpc` client from [fatedier/frp](https://github.com/fatedier/frp), pinned to v0.61.1 and SHA-256 verified by `scripts/fetch-frpc.py`. FRP is licensed under Apache License 2.0; see `third-party-licenses/FRP-LICENSE.txt` in each portable package. The client is invoked only when the user starts a configured tunnel.

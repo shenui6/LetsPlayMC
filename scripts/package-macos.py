@@ -36,6 +36,12 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
         raise ValueError("Output must be a new .app inside the workspace")
     destination.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["ditto", str(build / "LetsPlayMC.app"), str(destination)], check=True)
+    frpc = build / "frpc/frpc"
+    if not frpc.is_file():
+        raise RuntimeError("Verified bundled FRPC is missing from build/frpc/frpc")
+    bundled_frpc = destination / "Contents/MacOS/frpc"
+    shutil.copy2(frpc, bundled_frpc)
+    bundled_frpc.chmod(0o755)
     # Homebrew shares one plugin directory across Qt modules. Deploy only the
     # Widgets app's plugins, avoiding PDF/QML/virtual-keyboard dependencies.
     qtpaths = deploy_tool.parent / "qtpaths6"
@@ -108,6 +114,7 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
     resources = destination / "Contents/Resources"
     licenses = resources / "third-party-licenses"
     licenses.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "assets/FRP-LICENSE", licenses / "FRP-LICENSE.txt")
     for filename in ("LICENSE", "README.md", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / filename, resources / filename)
     for source in (ROOT / "assets/fonts").glob("OFL-*.txt"):

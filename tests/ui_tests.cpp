@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "startupanimation.h"
 #include "brandlogo.h"
+#include "widgets.h"
 #include <QApplication>
 #include <QFontDatabase>
 #include <QRawFont>
@@ -10,6 +11,7 @@
 #include <QDropEvent>
 #include <QMimeData>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -26,6 +28,9 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QSpinBox>
+#include <QWheelEvent>
+#include <QListWidget>
+#include <QTableWidget>
 #include <QTcpServer>
 
 static bool fixtureJar(const QString &path,const QMap<QString,QByteArray> &entries){
@@ -43,7 +48,25 @@ static void dropFiles(MainWindow &window,const QStringList &paths){
 class UiTests : public QObject {
     Q_OBJECT
 private slots:
+    void frpcConsoleCanExpandAndShowsTunnelToggle() {
+        MainWindow window(true);
+        window.show();window.showPage(3);
+        auto *tunnel=window.findChild<QPushButton *>("toggleFrpcTunnel");
+        auto *logToggle=window.findChild<QPushButton *>("toggleFrpcLog");
+        auto *logPanel=window.findChild<QWidget *>("frpcLogPanel");
+        auto *frpcOutput=window.findChild<QPlainTextEdit *>("frpcConsoleOutput");
+        QVERIFY(tunnel);QVERIFY(logToggle);QVERIFY(logPanel);QVERIFY(frpcOutput);
+        QCOMPARE(tunnel->text(),QString("开启隧道"));QVERIFY(!tunnel->isEnabled());
+        QCOMPARE(logToggle->text(),QString("展开 FRPC 日志"));QCOMPARE(frpcOutput->maximumHeight(),0);
+        QTest::mouseClick(logToggle,Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(frpcOutput->maximumHeight(),520,1500);
+        QCOMPARE(logToggle->text(),QString("收起 FRPC 日志"));
+        QTest::mouseClick(logToggle,Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(frpcOutput->maximumHeight(),0,1500);
+    }
+
     void navigationAndThemes() {
+        QSettings().setValue("ui/themeMode","light");QSettings().setValue("ui/dark",false);
         MainWindow window(true);
         window.show();
         auto *dark=window.findChild<QPushButton *>("darkTheme");
@@ -51,19 +74,57 @@ private slots:
         QVERIFY(dark); QVERIFY(light);
         window.showPage(4);
         QTest::mouseClick(dark,Qt::LeftButton);
+        QVERIFY(window.findChild<QWidget *>("themeTransitionOverlay"));
         QVERIFY(dark->property("primary").toBool());
         QVERIFY(!light->property("primary").toBool());
         QCOMPARE(QSettings().value("ui/dark").toBool(),true);
         QTest::mouseClick(light,Qt::LeftButton);
         QVERIFY(!QSettings().value("ui/dark").toBool());
+        // Rapid reversals must replace the old snapshot rather than stack layers.
+        QTest::mouseClick(dark,Qt::LeftButton);QTest::mouseClick(light,Qt::LeftButton);QTest::mouseClick(dark,Qt::LeftButton);
+        QCOMPARE(window.findChildren<QWidget *>("themeTransitionOverlay").size(),1);
+        QVERIFY(QSettings().value("ui/dark").toBool());
         QVERIFY(window.windowFlags().testFlag(Qt::FramelessWindowHint));
         QVERIFY(window.testAttribute(Qt::WA_TranslucentBackground));
         for(auto *label:window.findChildren<QLabel *>())QVERIFY(!label->text().contains("NATIVE"));
         QCOMPARE(window.findChild<QLabel *>("appVersion")->text(),QString("v%1  ·  by shenshui6").arg(QStringLiteral(LETSPLAYMC_VERSION)));
-        QVERIFY(window.findChild<QLabel *>("aboutVersion")->text().endsWith(QStringLiteral(LETSPLAYMC_VERSION)));
+        QVERIFY(window.findChild<QLabel *>("aboutVersion")->text().endsWith(QStringLiteral(LETSPLAYMC_VERSION)));QVERIFY(window.findChild<QLabel *>("aboutLogo"));QVERIFY(window.findChild<QPushButton *>("visitGithubRepository"));
         const auto font=QRawFont::fromFont(window.findChild<QLabel *>("heading")->font(),QFontDatabase::SimplifiedChinese);
         QCOMPARE(font.familyName(),QString("Noto Sans SC"));
         for(int page=0;page<6;++page)window.showPage(page);
+    }
+    void frpProvidersAndCoreDownloadSourcesAreConfigured(){
+        MainWindow window(true);window.showPage(4);window.show();
+        auto *provider=window.findChild<QComboBox *>("frpProvider");QVERIFY(provider);QCOMPARE(provider->count(),6);
+        QVERIFY(window.findChild<QPushButton *>("visitFrpProvider"));QVERIFY(!window.findChild<QPushButton *>("checkFrpProvider"));QVERIFY(!window.findChild<QPushButton *>("loginFrpProvider"));
+        QCOMPARE(provider->itemData(provider->findText("ChmlFrp"),Qt::UserRole+1).toString(),QString("https://panel.chmlfrp.net/login"));
+        QCOMPARE(provider->itemData(provider->findText("SakuraFRP"),Qt::UserRole+1).toString(),QString("https://www.natfrp.com/user/login"));
+        QCOMPARE(provider->itemData(provider->findText("OpenFRP"),Qt::UserRole+1).toString(),QString("https://console.openfrp.net/login"));
+        QCOMPARE(provider->itemData(provider->findText("PassNAT"),Qt::UserRole+1).toString(),QString("https://dashboard.passnat.com/login"));
+
+        auto *source=window.findChild<QComboBox *>("coreSourcePreference");QVERIFY(source);QCOMPARE(source->count(),3);
+        auto *mirrorList=window.findChild<QPlainTextEdit *>("coreMirrorList");QVERIFY(mirrorList);auto *preset=window.findChild<QComboBox *>("coreMirrorPreset");QVERIFY(preset);auto *applyPreset=window.findChild<QPushButton *>("applyCoreMirrorPreset");QVERIFY(applyPreset);QVERIFY(window.findChild<QPushButton *>("saveCoreSources"));
+        preset->setCurrentIndex(0);QTest::mouseClick(applyPreset,Qt::LeftButton);QCOMPARE(mirrorList->toPlainText().split('\n').size(),3);preset->setCurrentIndex(1);QTest::mouseClick(applyPreset,Qt::LeftButton);QVERIFY(mirrorList->toPlainText().isEmpty());
+        auto *filters=window.findChild<QListWidget *>("serverCoreFilters");QVERIFY(filters);QVERIFY(window.findChild<QTableWidget *>("serverTable"));QVERIFY(window.styleSheet().contains("QTableWidget#serverTable"));QVERIFY(window.styleSheet().contains("QListWidget#serverCoreFilters::item:selected"));
+        window.showPage(8);QVERIFY(window.findChild<QComboBox *>("tunnelProvider"));QVERIFY(window.findChild<QSpinBox *>("tunnelPublicPort"));QVERIFY(window.findChild<QPushButton *>("autoConfigureTunnel"));
+    }
+    void accentPaletteHasReadableTextAcrossThemes(){
+        const QStringList accents={"#66b2ff","#ccffcc","#ff0000","#FFCDF7","#ECE03B"};
+        for(const auto &accent:accents)for(bool dark:{false,true}){
+            const QString style=Ui::styleSheet(dark,accent);
+            QVERIFY2(!style.contains("%1")&&!style.contains("%9")&&!style.contains("%12")&&!style.contains("%13"),qPrintable(accent+" has unresolved style placeholders"));
+            QVERIFY(style.contains("QPushButton[primary=\"true\"] { background:"+QColor(accent).name()+"; color:#202124;"));
+            QVERIFY(style.contains("selection-color:#202124"));
+        }
+    }
+    void wheelDoesNotChangeComboOrSpinValues(){
+        MainWindow window(true);window.show();window.showPage(4);
+        auto *combo=window.findChild<QComboBox *>("accentColor");QVERIFY(combo);const int comboBefore=combo->currentIndex();
+        QWheelEvent comboWheel(QPointF(10,10),QPointF(10,10),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);
+        QApplication::sendEvent(combo,&comboWheel);QCOMPARE(combo->currentIndex(),comboBefore);
+        window.showPage(8);auto *port=window.findChild<QSpinBox *>("tunnelPublicPort");QVERIFY(port);const int portBefore=port->value();
+        QWheelEvent spinWheel(QPointF(10,10),QPointF(10,10),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);
+        QApplication::sendEvent(port,&spinWheel);QCOMPARE(port->value(),portBefore);
     }
     void startupRevealsTheWindowAndAllowsSkipping(){
         QVERIFY(!Ui::brandIcon().isNull());QWidget target;target.resize(600,400);target.move(120,120);
@@ -127,9 +188,9 @@ private slots:
         window.findChild<QSpinBox *>("serverPort")->setValue(listener.serverPort());
         auto *status=window.findChild<QLabel *>("portStatus");
         QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("端口已被"),5000);
-        QVERIFY(status->styleSheet().contains("#e06b76"));
+        QVERIFY(status->styleSheet().contains("#b42332")||status->styleSheet().contains("#ff8d97"));
         listener.close();QTRY_COMPARE_WITH_TIMEOUT(status->text(),QString("端口可被使用"),5000);
-        QVERIFY(status->styleSheet().contains("#35a376"));
+        QVERIFY(status->styleSheet().contains("#176b46")||status->styleSheet().contains("#6bd69e"));
         auto *versions=window.findChild<QComboBox *>("versionCombo");versions->addItem("1.20.1");versions->setCurrentText("1.20.1");
         QTimer::singleShot(0,&window,[]{if(auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))for(auto *b:box->buttons())if(b->text()=="应用推荐配置")b->click();});
         window.findChild<QPushButton *>("autoConfigButton")->click();
@@ -191,3 +252,5 @@ int main(int argc,char **argv){
     app.setStyle("Fusion");UiTests tests;return QTest::qExec(&tests,argc,argv);
 }
 #include "ui_tests.moc"
+#include <QListWidget>
+#include <QTableWidget>

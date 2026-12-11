@@ -11,7 +11,7 @@
 #include <QImage>
 
 struct ServerProfile {
-    QString id, name, gameVersion, core, directory, javaPath = "java", motd = "A Minecraft server";
+    QString id, name, gameVersion, core, directory, createdAt, javaPath = "java", motd = "A Minecraft server";
     int memoryMb = 4096, port = 25565, maxPlayers = 20;
     bool installed = false, onlineMode = true;
     QString pluginApi,modLoader,coreEvidence,iconPath;

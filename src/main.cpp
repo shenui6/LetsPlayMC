@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "startupanimation.h"
 #include "brandlogo.h"
+#include "widgets.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
@@ -42,13 +43,13 @@ int main(int argc,char **argv){
         instanceLock=std::make_unique<QLockFile>(data+"/instance.lock");
         if(!instanceLock->tryLock(0)){QMessageBox::information(nullptr,"LetsPlayMC","另一个开服助手已在运行，请切换至已有窗口。");return 0;}
     }
-    app.setStyle("Fusion");
+    app.setStyle(new Ui::NaiveUIStyle);
     if(capture&&parser.isSet("splash-frame")){
         StartupAnimation preview(parser.isSet("dark"));preview.setPreviewTime(parser.value("splash-frame").toInt());preview.show();
         QTimer::singleShot(80,&app,[&]{const auto path=QFileInfo(parser.value("screenshot")).absoluteFilePath();QDir().mkpath(QFileInfo(path).absolutePath());app.exit(preview.grab().save(path)?0:1);});return app.exec();
     }
     MainWindow window(parser.isSet("offline")||capture);
-    const QStringList pages={"home","create","mods","console","settings","about"};const int index=pages.indexOf(parser.value("page"));if(index>=0)window.showPage(index);
+    const QStringList pages={"home","create","mods","console","settings","about","servers"};const int index=pages.indexOf(parser.value("page"));if(index>=0)window.showPage(index);
     if(parser.isSet("dark"))window.setDarkTheme(true);else if(capture)window.setDarkTheme(false);
     StartupAnimation startup(QSettings().value("ui/dark",false).toBool()||parser.isSet("dark"));
     if(recording||(!capture&&!parser.isSet("no-animation")&&QSettings().value("ui/startupAnimation",true).toBool())){

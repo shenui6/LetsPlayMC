@@ -74,6 +74,8 @@
 - 服务端实时日志、控制台命令、安全停止与停服 `.tar.gz` 备份；TCP 状态查询实际 MOTD / 图标 / 人数，UDP Query 或 list 指令读取完整玩家名单。
 - 导入本地可直接运行的核心 JAR；创建独立目录，不覆盖原目录。
 - 内置 Noto Sans / Noto Sans SC 字体，深浅主题与默认 Java 路径记忆；Windows 隐藏应用及 Java 子进程的系统控制台。
+- 设置页可配置服务端核心下载源策略与 HTTPS 镜像模板，下载源测速排序，失败或摘要不符时回退官方源。
+- FRP 设置列出 ChmlFrp、SakuraFRP、LoCyanFrp、ME Frp、OpenFRP、PassNAT 的官网入口与连通性检查；服务器详情支持保存本地隧道映射建议，端口不匹配时可选择不使用或强制使用。当前助手不会读取外部浏览器登录 Cookie 或服务商账号隧道清单；请在服务商控制台创建隧道后录入公网地址和端口。
 
 </details>
 
