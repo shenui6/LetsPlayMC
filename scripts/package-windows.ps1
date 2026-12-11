@@ -1,7 +1,7 @@
 param(
     [string]$BuildDir = 'build',
     [string]$OutputDir = 'dist/LetsPlayMC-Windows',
-    [string]$QtBin = 'C:/msys64/mingw64/bin'
+    [string]$QtBin = 'C:/msys64/ucrt64/bin'
 )
 $ErrorActionPreference = 'Stop'
 $workspace = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

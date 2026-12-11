@@ -170,12 +170,12 @@ Java 检测参考 PCL2 的公开设计思路，使用独立 C++ 实现：缓存�
 优先使用系统中的 toml++；未安装时，CMake 自动下载并验证固定提交的 toml++ 3.4.0，首次配置需要联网。可通过 `-DFETCHCONTENT_SOURCE_DIR_TOMLPLUSPLUS=/path/to/tomlplusplus` 指定预先准备的源码供离线构建。
 
 <details>
-<summary><strong>Windows / MSYS2 MinGW64</strong></summary>
+<summary><strong>Windows / MSYS2 UCRT64</strong></summary>
 
-在 **MSYS2 MinGW64** 终端中执行：
+在 **MSYS2 UCRT64** 终端中执行：
 
 ```sh
-pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-qt6-base mingw-w64-x86_64-libarchive mingw-w64-x86_64-yaml-cpp
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-libarchive mingw-w64-ucrt-x86_64-yaml-cpp
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
@@ -185,7 +185,7 @@ ctest --test-dir build --output-on-failure
 打包时在项目根目录的 PowerShell 中执行（路径按自己的安装位置调整）：
 
 ```powershell
-./scripts/package-windows.ps1 -QtBin C:/msys64/mingw64/bin
+./scripts/package-windows.ps1 -QtBin C:/msys64/ucrt64/bin
 ```
 
 </details>
