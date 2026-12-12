@@ -124,7 +124,7 @@ jobs:
         run: |
           env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC --screenshot build/portable-smoke.png
           test -s build/portable-smoke.png
-          lipo -verify_arch "$(uname -m)" dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC
+          lipo dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC -verify_arch "$(uname -m)"
           ditto -c -k --sequesterRsrc --keepParent dist/LetsPlayMC.app "dist/LetsPlayMC-$APP_VERSION-macOS-${{ matrix.arch }}-portable.zip"
           mkdir -p build/dmg
           ditto dist/LetsPlayMC.app build/dmg/LetsPlayMC.app
