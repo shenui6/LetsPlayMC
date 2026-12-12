@@ -13,7 +13,8 @@ sha256sums=('SKIP' 'SKIP')
 
 build() {
   cmake -S "${srcdir}/LetsPlayMC" -B "${srcdir}/build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLETSPLAYMC_VERSION="@APP_VERSION@"
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DBUILD_TESTING=OFF -DLETSPLAYMC_VERSION="@APP_VERSION@"
   cmake --build "${srcdir}/build" --parallel "$(nproc)"
 }
 

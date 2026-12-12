@@ -115,11 +115,21 @@ private slots:
         const auto id=manager->profiles().last().id;
         servers->setCurrentIndex(servers->findData(id));
         QSignalSpy run(manager,&ServerManager::runningChanged);
+        QSignalSpy errors(manager,&ServerManager::errorOccurred);
+        // A modal startup error must fail the test instead of blocking it.
+        QTimer dismissError;
+        connect(&dismissError,&QTimer::timeout,&window,[]{
+            if(auto *dialog=qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))dialog->reject();
+        });
+        dismissError.start(10);
         const auto cleanup=qScopeGuard([&]{
             if(manager->isRunning(id)){manager->stop(id);QTest::qWaitFor([&]{return !manager->isRunning(id);},2000);}
             if(!manager->isRunning(id))manager->removeProfile(id);
         });
-        manager->start(id);QTRY_VERIFY(!run.isEmpty());QVERIFY(run.last()[1].toBool());
+        manager->start(id);
+        QTRY_VERIFY_WITH_TIMEOUT(!run.isEmpty()||!errors.isEmpty(),5000);
+        QVERIFY2(errors.isEmpty(),qPrintable(errors.isEmpty()?QString():errors.last().first().toString()));
+        QVERIFY(run.last()[1].toBool());
         QApplication::setActiveWindow(&window);command->setFocus();
         QTRY_VERIFY(command->hasFocus());
         QTest::keyClicks(command,"/world");QTest::keyClick(command,Qt::Key_Tab);

@@ -11,6 +11,7 @@
 #include <pdh.h>
 #include <pdhmsg.h>
 #elif defined(Q_OS_MACOS)
+#include <CoreFoundation/CFNumber.h>
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>
 #include <sys/socket.h>

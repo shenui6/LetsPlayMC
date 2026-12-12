@@ -46,7 +46,13 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLETSPLAYMC_VERSION="$APP_VERSION"
           cmake --build build --parallel 2
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          if ! ctest --test-dir build --output-on-failure --timeout 120; then
+            for log in build/features-test.txt build/ui-test.txt; do
+              if [ -s "$log" ]; then cat "$log"; fi
+            done
+            exit 1
+          fi
       - name: Locate Qt
         id: qt
         run: echo "bin=$(cygpath -m "$MINGW_PREFIX/bin")" >> "$GITHUB_OUTPUT"

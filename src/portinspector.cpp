@@ -50,12 +50,14 @@ PortStatus PortInspector::check(quint16 port) {
     if(port==0){status.message="端口必须大于 0";return status;}
     QTcpServer ipv4,ipv6;QUdpSocket udp4,udp6;
     const bool v4=ipv4.listen(QHostAddress::AnyIPv4,port);
+    if(v4)ipv4.close();
     const bool v6=ipv6.listen(QHostAddress::AnyIPv6,port);
+    if(v6)ipv6.close();
     const bool u4=udp4.bind(QHostAddress::AnyIPv4,port,QUdpSocket::DontShareAddress);
+    if(u4)udp4.close();
     const bool u6=udp6.bind(QHostAddress::AnyIPv6,port,QUdpSocket::DontShareAddress);
-    const bool addressInUse=ipv4.serverError()==QAbstractSocket::AddressInUseError||ipv6.serverError()==QAbstractSocket::AddressInUseError||udp4.error()==QAbstractSocket::AddressInUseError||udp6.error()==QAbstractSocket::AddressInUseError;
-    // Release our successful probes before looking up other processes.
-    ipv4.close();ipv6.close();udp4.close();udp6.close();
+    if(u6)udp6.close();
+    const bool addressInUse=(!v4&&ipv4.serverError()==QAbstractSocket::AddressInUseError)||(!v6&&ipv6.serverError()==QAbstractSocket::AddressInUseError)||(!u4&&udp4.error()==QAbstractSocket::AddressInUseError)||(!u6&&udp6.error()==QAbstractSocket::AddressInUseError);
     const auto names=(!v4||!v6||!u4||!u6)?owners(port):QStringList();
     if(!names.isEmpty()||addressInUse){status.state=PortStatus::Occupied;status.owner=names.isEmpty()?"未知进程（无权限读取进程信息）":names.join("、");status.message="端口已被 "+status.owner+" 占用";}
     else if(v4&&u4&&(v6||ipv6.serverError()==QAbstractSocket::UnsupportedSocketOperationError)&&(u6||udp6.error()==QAbstractSocket::UnsupportedSocketOperationError)){status.state=PortStatus::Available;status.message="端口可被使用";}
