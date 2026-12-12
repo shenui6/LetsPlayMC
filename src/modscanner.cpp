@@ -231,6 +231,7 @@ ModInfo parseFabric(ModInfo mod, const QByteArray &data) {
         || object.value(QStringLiteral("version")).toString().isEmpty())
         return invalid(mod, QStringLiteral("Fabric 元数据缺少有效的 id 或 version"));
     mod.name = object.value(QStringLiteral("name")).toString(mod.id);
+    mod.description = object.value(QStringLiteral("description")).toString();
     mod.version = object.value(QStringLiteral("version")).toString();
     classifyEnvironment(mod, object.value(QStringLiteral("environment")));
     const auto deps = object.value(QStringLiteral("depends")).toObject();
@@ -256,6 +257,7 @@ ModInfo parseQuilt(ModInfo mod, const QByteArray &data) {
     mod.id = loader.value(QStringLiteral("id")).toString();
     mod.version = loader.value(QStringLiteral("version")).toString();
     mod.name = loader.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("name")).toString(mod.id);
+    mod.description = loader.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("description")).toString();
     if (mod.id.isEmpty() || mod.version.isEmpty())
         return invalid(mod, QStringLiteral("Quilt 元数据缺少有效的 id 或 version"));
     // Quilt defines the environment in the top-level minecraft object.
@@ -312,6 +314,7 @@ ModInfo parseForge(ModInfo mod, const QByteArray &data, bool neo) {
                 mod.version = tomlString((*metadata)["version"]);
             }
             const auto displayName = tomlString((*metadata)["displayName"]);
+            if(mod.description.isEmpty())mod.description=tomlString((*metadata)["description"]);
             names.append(displayName.isEmpty() ? id : displayName);
             const auto *dependencies = table["dependencies"][id.toStdString()].as_array();
             if (dependencies) {
@@ -361,7 +364,7 @@ ModInfo ModScanner::scan(const QString &path) {
     else if (metadata.contains(QStringLiteral("paper-plugin.yml")) || metadata.contains(QStringLiteral("plugin.yml"))) {
         const auto plugin=JarInspection::plugin(path);
         if(!plugin.error.isEmpty())return invalid(mod,plugin.error);
-        mod.name=plugin.name;mod.id=plugin.name;mod.version=plugin.version;mod.pluginApi=plugin.api;mod.apiVersion=plugin.apiVersion;mod.dependencies=plugin.dependencies;mod.usesNms=plugin.usesNms;mod.apiScanComplete=plugin.scanComplete;
+        mod.name=plugin.name;mod.description=plugin.description;mod.id=plugin.name;mod.version=plugin.version;mod.pluginApi=plugin.api;mod.apiVersion=plugin.apiVersion;mod.dependencies=plugin.dependencies;mod.usesNms=plugin.usesNms;mod.apiScanComplete=plugin.scanComplete;
         mod.loader=plugin.api=="paper"?"Paper":plugin.api=="spigot"?"Spigot":"Bukkit";
         mod.side = ModSide::Plugin;
         mod.reason=QString("要求 %1 API%2；%3").arg(mod.loader,mod.apiVersion.isEmpty()?QString():" "+mod.apiVersion,mod.usesNms?"引用 NMS / CraftBukkit，需核对准确服务端版本":"已读取描述文件与 API 引用，运行兼容性仍需验证");
@@ -378,6 +381,7 @@ ModInfo ModScanner::scan(const QString &path) {
             const auto first = entries.first().toObject();
             mod.id = first.value(QStringLiteral("modid")).toString();
             mod.name = first.value(QStringLiteral("name")).toString(mod.name);
+            mod.description = first.value(QStringLiteral("description")).toString();
             mod.version = first.value(QStringLiteral("version")).toString();
         }
     } else {
@@ -428,6 +432,26 @@ QList<ModInfo> ModScanner::scanFiles(const QStringList &paths) {
     return result;
 }
 
+int ModScanner::minimumJava(const QList<ModInfo> &mods){
+    static const QRegularExpression requirement(R"(^\s*(?:[>=~^\[\(]+\s*)?(?:1\.)?([0-9]{1,2})(?=\D|$))");
+    int result=0;
+    for(const auto &mod:mods){
+        if(mod.side==ModSide::Invalid||mod.side==ModSide::Client)continue;
+        for(const auto &dependency:mod.dependencies){
+            if(!dependency.startsWith("java ",Qt::CaseInsensitive))continue;
+            int lowest=0;
+            auto alternatives=dependency.mid(5).split(QRegularExpression(R"(\s*\|\|?\s*)"));
+            for(const auto &expression:alternatives){
+                const auto match=requirement.match(expression);
+                const int version=match.hasMatch()?match.captured(1).toInt():0;
+                if(version<8){lowest=0;break;}
+                lowest=lowest?qMin(lowest,version):version;
+            }
+            result=qMax(result,lowest);
+        }
+    }
+    return result;
+}
 QString ModScanner::sideName(ModSide side) {
     switch (side) {
     case ModSide::Client: return QStringLiteral("仅客户端");

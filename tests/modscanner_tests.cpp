@@ -93,8 +93,9 @@ private slots:
     }
 
     void fabricDependenciesAreReported() {
-        const auto result = scanJson(R"({"id":"testmod","version":"1","depends":{"minecraft":"~1.21","fabricloader":">=0.16"}})");
+        const auto result = scanJson(R"({"id":"testmod","version":"1","description":"A descriptive test mod","depends":{"minecraft":"~1.21","fabricloader":">=0.16"}})");
         QCOMPARE(result.dependencies.size(), 2);
+        QCOMPARE(result.description, QStringLiteral("A descriptive test mod"));
         QVERIFY(result.dependencies.contains(QStringLiteral("minecraft ~1.21")));
     }
 
@@ -148,8 +149,9 @@ private slots:
     }
 
     void pluginCompatibility() {
-        const auto result = ModScanner::scan(save(zip({{QStringLiteral("plugin.yml"), "name: Example\nmain: example.Plugin\nversion: 1\n"}})));
+        const auto result = ModScanner::scan(save(zip({{QStringLiteral("plugin.yml"), "name: Example\nmain: example.Plugin\nversion: 1\ndescription: Test plugin description\n"}})));
         QCOMPARE(result.side, ModSide::Plugin);
+        QCOMPARE(result.description, QStringLiteral("Test plugin description"));
         QVERIFY(!result.selected);
         QVERIFY(ModScanner::compatibilityWarning(result, QStringLiteral("paper")).isEmpty());
         QVERIFY(ModScanner::compatibilityWarning(result, QStringLiteral("leaf")).isEmpty());

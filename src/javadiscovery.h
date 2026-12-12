@@ -11,5 +11,5 @@ public:
     static QList<JavaRuntime> discover(const QStringList &extraRoots = {});
     static JavaRuntime inspect(const QString &executable, const QString &source = {});
     static int requiredMajor(const QString &gameVersion);
-    static JavaRuntime recommend(const QList<JavaRuntime> &, const QString &gameVersion, const QString &core);
+    static JavaRuntime recommend(const QList<JavaRuntime> &, const QString &gameVersion, const QString &core, int minimum = 0);
 };

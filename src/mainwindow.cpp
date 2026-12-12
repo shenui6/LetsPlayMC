@@ -6,15 +6,45 @@
 #include "autoconfig.h"
 #include "jarinspection.h"
 #include "extensioncheck.h"
+#include "marketplace.h"
+#include "desktopsettings.h"
+#include "frptunnel.h"
+#include "systemusage.h"
 #include <QtWidgets>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
 #include <QDesktopServices>
 #include <QSaveFile>
+#include <QScopeGuard>
+#include <QCryptographicHash>
+#include <QUuid>
 #include <QStandardPaths>
 #include <QWindow>
+#include <QNetworkReply>
+#include <QPainter>
+#include <QPainterPath>
+#include <cmath>
 
 namespace {
+void setJavaChoice(QComboBox *combo,const QString &path){
+    const auto value=path=="java"?QString():path;
+    int index=combo->findData(value);
+    if(index<0){combo->addItem(QFileInfo(value).fileName()+" · "+value,value);index=combo->count()-1;}
+    combo->setCurrentIndex(index);
+}
+void populateJavaChoices(QComboBox *combo,const QList<JavaRuntime> &runtimes){
+    const auto current=combo->currentData().toString();
+    const QSignalBlocker blocker(combo);
+    combo->clear();combo->addItem("自动选择合适 Java",QString());
+    for(const auto &r:runtimes){
+        combo->addItem(QString("Java %1 · %2 · %3").arg(r.version,r.vendor,r.path),r.path);
+        combo->setItemData(combo->count()-1,r.path,Qt::ToolTipRole);
+    }
+    setJavaChoice(combo,current);
+}
+QString buildOriginLabel(){
+    return LETSPLAYMC_OFFICIAL_BUILD?QStringLiteral("官方构建"):QStringLiteral("非官方构建");
+}
 QLabel *label(const QString &text, const char *name=nullptr, bool muted=false) {
     auto *l=new QLabel(text);if(name)l->setObjectName(QString::fromLatin1(name));
     l->setProperty("muted",muted);l->setWordWrap(!name||QString::fromLatin1(name)=="notice");return l;
@@ -40,6 +70,93 @@ QString versionCacheKey(const QString &core,bool snapshots){return "versions/"+c
 QMap<QString,QString> frpWebsiteUrls(){return {{"ChmlFrp","https://panel.chmlfrp.net/"},{"SakuraFRP","https://www.natfrp.com/"},{"LoCyanFrp","https://locyanfrp.cn/"},{"ME Frp","https://www.mefrp.com/"},{"OpenFRP","https://openfrp.net/"},{"PassNAT","https://www.passnat.com/"}};}
 QMap<QString,QString> frpLoginUrls(){return {{"ChmlFrp","https://panel.chmlfrp.net/login"},{"SakuraFRP","https://www.natfrp.com/user/login"},{"LoCyanFrp","https://locyanfrp.cn/login"},{"ME Frp","https://www.mefrp.com/login"},{"OpenFRP","https://console.openfrp.net/login"},{"PassNAT","https://dashboard.passnat.com/login"}};}
 void populateFrpProviders(QComboBox *combo){const auto websites=frpWebsiteUrls(),logins=frpLoginUrls();for(auto it=websites.cbegin();it!=websites.cend();++it){combo->addItem(it.key());const int index=combo->count()-1;combo->setItemData(index,it.value(),Qt::UserRole);combo->setItemData(index,logins.value(it.key()),Qt::UserRole+1);}}
+bool hasFrpApi(const QString &provider){return provider=="OpenFRP"||provider=="SakuraFRP"||provider=="ChmlFrp";}
+Frp::OpenNode frpNodeRules(const QString &provider,const QJsonObject &node,const QJsonObject &account){
+    if(provider=="SakuraFRP")return {1,65535,Frp::sakuraGameNode(node,account),false};
+    if(provider=="ChmlFrp")return {1,65535,!node.value("name").toString().isEmpty(),false};
+    return Frp::openNode(node,account);
+}
+QString rateText(double bytes){
+    if(bytes<1024)return QString::number(bytes,'f',0)+" B/s";
+    if(bytes<1048576)return QString::number(bytes/1024,'f',1)+" KiB/s";
+    return QString::number(bytes/1048576,'f',1)+" MiB/s";
+}
+
+class UsagePlot final : public QWidget {
+public:
+    UsagePlot(bool percent, QColor first, QColor second = {}) : m_percent(percent), m_first(first), m_second(second) {
+        setMinimumHeight(152);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    }
+    QSize sizeHint() const override { return {190,160}; }
+    void append(std::optional<SystemUsage::Rates> values){
+        m_history.append({QDateTime::currentDateTime(),values});
+        while(m_history.size()>60)m_history.removeFirst();
+        update();
+    }
+    void setDark(bool value){m_dark=value;update();}
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
+        QFont text=font();text.setPixelSize(10);p.setFont(text);
+        const QColor grid=m_dark?QColor("#353b43"):QColor("#e6eaf0");
+        const QColor ink=m_dark?QColor("#aeb7c5"):QColor("#647182");
+        const QRectF area(63,8,qMax(1,width()-69),height()-31);
+        double peak=1024;
+        if(!m_percent)for(const auto &entry:m_history)if(entry.values)peak=qMax(peak,qMax(entry.values->first,entry.values->second)*1.10);
+        if(m_percent)peak=100;
+        else {
+            const double exponent=std::pow(10.0,std::floor(std::log10(peak)));
+            peak=std::ceil(peak/exponent)*exponent;
+        }
+        for(int i=0;i<=4;++i){
+            const qreal y=area.top()+area.height()*i/4;
+            const double value=peak*(4-i)/4;
+            p.setPen(grid);p.drawLine(QPointF(area.left(),y),QPointF(area.right(),y));
+            p.setPen(ink);p.drawText(QRectF(0,y-7,57,14),Qt::AlignRight|Qt::AlignVCenter,m_percent?QString::number(value,'f',0)+"%":rateText(value));
+        }
+        if(m_history.isEmpty())return;
+        const auto right=m_history.back().time;const auto left=right.addSecs(-59);
+        p.setPen(ink);
+        p.drawText(QRectF(area.left(),area.bottom()+5,area.width(),16),Qt::AlignLeft,left.toString("HH:mm:ss"));
+        p.drawText(QRectF(area.left(),area.bottom()+5,area.width(),16),Qt::AlignRight,right.toString("HH:mm:ss"));
+        auto draw=[&](QColor color,bool second){
+            QPainterPath line;QPointF from,to;int points=0;
+            auto flush=[&]{
+                if(points==1){p.setPen(QPen(color,4,Qt::SolidLine,Qt::RoundCap));p.drawPoint(from);}
+                if(points>1){
+                    auto fill=line;fill.lineTo(to.x(),area.bottom());fill.lineTo(from.x(),area.bottom());fill.closeSubpath();
+                    QLinearGradient fade(0,area.top(),0,area.bottom());auto transparent=color;color.setAlpha(69);transparent.setAlpha(7);fade.setColorAt(0,color);fade.setColorAt(1,transparent);
+                    p.fillPath(fill,fade);color.setAlpha(255);p.setPen(QPen(color,1.5));p.setBrush(Qt::NoBrush);p.drawPath(line);
+                }
+                points=0;line=QPainterPath();
+            };
+            p.save();p.setClipRect(area.adjusted(-1,-1,1,1));
+            for(const auto &entry:m_history){
+                if(entry.time<left||entry.time>right)continue;
+                if(!entry.values){flush();continue;}
+                const qreal x=area.left()+area.width()*left.msecsTo(entry.time)/59000.0;
+                const double fraction=qBound(0.0,(second?entry.values->second:entry.values->first)/peak,1.0);
+                to={x,area.bottom()-fraction*area.height()};if(points++==0){from=to;line.moveTo(to);}else line.lineTo(to);
+            }
+            flush();p.restore();
+        };
+        draw(m_first,false);if(m_second.isValid())draw(m_second,true);
+    }
+private:
+    struct Entry { QDateTime time;std::optional<SystemUsage::Rates> values; };
+    QList<Entry> m_history;
+    bool m_percent,m_dark=false;
+    QColor m_first,m_second;
+};
+QString bundledFrpcPath(){
+    auto path=QDir(QCoreApplication::applicationDirPath()).filePath("frpc");
+#ifdef Q_OS_WIN
+    path+=".exe";
+#elif defined(Q_OS_LINUX)
+    if(!QFileInfo(path).isFile()&&QFileInfo("/usr/lib/letsplaymc/frpc").isFile())path="/usr/lib/letsplaymc/frpc";
+#endif
+    return path;
+}
 }
 
 MainWindow::MainWindow(bool offline,QWidget *parent):QMainWindow(parent),m_manager(this),m_offline(offline) {
@@ -51,23 +168,35 @@ MainWindow::MainWindow(bool offline,QWidget *parent):QMainWindow(parent),m_manag
     auto *outer=new QWidget;auto *outerLayout=new QVBoxLayout(outer);outerLayout->setContentsMargins(12,12,12,12);
     m_surface=new Ui::Surface;outerLayout->addWidget(m_surface);setCentralWidget(outer);
     auto *shadow=new QGraphicsDropShadowEffect;shadow->setBlurRadius(24);shadow->setOffset(0,4);shadow->setColor(QColor(18,37,64,36));m_surface->setGraphicsEffect(shadow);
-    auto *shell=new QHBoxLayout(m_surface);shell->setContentsMargins(0,0,0,0);shell->setSpacing(0);
-    m_sidebar=new QWidget;m_sidebar->setObjectName("sidebar");m_sidebar->setFixedWidth(208);
-    auto *side=new QVBoxLayout(m_sidebar);side->setContentsMargins(16,27,16,20);side->setSpacing(6);
-    auto *brandRow=new QHBoxLayout;brandRow->setSpacing(11);auto *logo=new QLabel;logo->setPixmap(Ui::brandIcon().pixmap(36,36));brandRow->addWidget(logo);
-    auto *brandText=new QVBoxLayout;brandText->setSpacing(1);auto *brand=label("LetsPlayMC");brand->setStyleSheet("font-size:19px;font-weight:700;");brandText->addWidget(brand);brandText->addWidget(label("让开服，简单一点",nullptr,true));brandRow->addLayout(brandText);side->addLayout(brandRow);side->addSpacing(32);
+    applyFont();
+    auto *frame=new QVBoxLayout(m_surface);frame->setContentsMargins(0,0,0,0);frame->setSpacing(0);
+    auto *body=new QWidget;auto *shell=new QHBoxLayout(body);shell->setContentsMargins(0,0,0,0);shell->setSpacing(0);
+    m_sidebar=new QWidget;m_sidebar->setObjectName("sidebar");m_sidebar->setFixedWidth(198);
+    auto *side=new QVBoxLayout(m_sidebar);side->setContentsMargins(8,13,8,10);side->setSpacing(4);
     m_navContainer=new QWidget;m_navLayout=new QVBoxLayout(m_navContainer);m_navLayout->setContentsMargins(0,0,0,0);m_navLayout->setSpacing(6);side->addWidget(m_navContainer,1);
-    m_nav=new QButtonGroup(this);m_nav->setExclusive(true);connect(m_nav,&QButtonGroup::idClicked,this,[this](int id){showPage(id==105?8:id);});
+    m_nav=new QButtonGroup(this);m_nav->setExclusive(true);connect(m_nav,&QButtonGroup::idClicked,this,[this](int id){if(id==105)showPage(8);else if(id==112)showPage(0);else showPage(id);});
     auto *versionLabel=label(QString("v%1  ·  by shenshui6").arg(QStringLiteral(LETSPLAYMC_VERSION)),nullptr,true);versionLabel->setObjectName("appVersion");side->addWidget(versionLabel);
     rebuildNavigation();
     shell->addWidget(m_sidebar);
     auto *content=new QWidget;auto *right=new QVBoxLayout(content);right->setContentsMargins(0,0,0,0);right->setSpacing(0);
-    m_titlebar=new QWidget;m_titlebar->setObjectName("titlebar");m_titlebar->setFixedHeight(55);m_titlebar->installEventFilter(this);
-    auto *top=new QHBoxLayout(m_titlebar);top->setContentsMargins(30,8,15,6);
+    m_titlebar=new QWidget;m_titlebar->setObjectName("titlebar");m_titlebar->setFixedHeight(48);m_titlebar->installEventFilter(this);
+    auto *top=new QHBoxLayout(m_titlebar);top->setContentsMargins(12,4,8,4);
+    auto *menu=button("",Ui::Symbol::SidebarCollapse);menu->setObjectName("windowButton");menu->setToolTip("收起侧栏");menu->setAccessibleName(menu->toolTip());menu->setFixedSize(34,32);top->addWidget(menu);
+    connect(menu,&QPushButton::clicked,this,[this,versionLabel,menu]{
+        m_sidebarCollapsed=!m_sidebarCollapsed;
+        m_sidebar->setFixedWidth(m_sidebarCollapsed?60:198);
+        versionLabel->setVisible(!m_sidebarCollapsed);
+        menu->setIcon(Ui::icon(m_sidebarCollapsed?Ui::Symbol::SidebarExpand:Ui::Symbol::SidebarCollapse,QColor("#7a91b1"),17));
+        menu->setToolTip(m_sidebarCollapsed?"展开侧栏":"收起侧栏");menu->setAccessibleName(menu->toolTip());
+        rebuildNavigation();
+    });
+    auto *logo=new QLabel;logo->setPixmap(Ui::brandIcon().pixmap(24,24));top->addWidget(logo);
+    auto *brand=label("LetsPlayMC","appBrand");brand->setAttribute(Qt::WA_TransparentForMouseEvents);top->addWidget(brand);
     m_pageCaption=label("工作台",nullptr,true);m_pageCaption->setAttribute(Qt::WA_TransparentForMouseEvents);top->addWidget(m_pageCaption);top->addStretch();
-    for(int i=0;i<3;++i){auto *b=button("",i==0?Ui::Symbol::Minimize:i==1?Ui::Symbol::Maximize:Ui::Symbol::Close);b->setFixedSize(32,30);b->setObjectName(i==2?"closeButton":"windowButton");b->setToolTip(i==0?"最小化":i==1?"最大化 / 还原":"关闭");top->addWidget(b);if(i==0)connect(b,&QPushButton::clicked,this,&QWidget::showMinimized);else if(i==1)connect(b,&QPushButton::clicked,this,[this]{isMaximized()?showNormal():showMaximized();});else connect(b,&QPushButton::clicked,this,&QWidget::close);}
-    right->addWidget(m_titlebar);m_pages=new QStackedWidget;right->addWidget(m_pages,1);
-    m_pages->addWidget(homePage());m_pages->addWidget(createPage());m_pages->addWidget(modsPage());m_pages->addWidget(consolePage());m_pages->addWidget(settingsPage());m_pages->addWidget(aboutPage());m_pages->addWidget(serverListPage());m_pages->addWidget(serverPropertiesPage());m_pages->addWidget(tunnelPage());
+    auto *buildOrigin=label(buildOriginLabel(),"buildOrigin",true);buildOrigin->setAttribute(Qt::WA_TransparentForMouseEvents);top->addWidget(buildOrigin);
+    for(int i=0;i<3;++i){auto *b=button("",i==0?Ui::Symbol::Minimize:i==1?Ui::Symbol::Maximize:Ui::Symbol::Close);b->setFixedSize(32,30);b->setObjectName(i==2?"closeButton":"windowButton");b->setToolTip(i==0?"最小化":i==1?"最大化 / 还原":"关闭");top->addWidget(b);if(i==0)connect(b,&QPushButton::clicked,this,[this]{if(!minimizeToTray())showMinimized();});else if(i==1)connect(b,&QPushButton::clicked,this,[this]{isMaximized()?showNormal():showMaximized();});else connect(b,&QPushButton::clicked,this,&QWidget::close);}
+    frame->addWidget(m_titlebar);frame->addWidget(body,1);m_pages=new QStackedWidget;right->addWidget(m_pages,1);
+    m_pages->addWidget(homePage());m_pages->addWidget(createPage());m_pages->addWidget(modsPage());m_pages->addWidget(consolePage());m_pages->addWidget(settingsPage());m_pages->addWidget(aboutPage());m_pages->addWidget(serverListPage());m_pages->addWidget(serverPropertiesPage());m_pages->addWidget(tunnelPage());m_pages->addWidget(downloadPage());
     auto *statusRow=new QHBoxLayout;statusRow->setContentsMargins(30,5,24,13);m_globalStatus=label("●  准备就绪 · 文件与配置保存在本机",nullptr,true);m_globalStatus->setWordWrap(false);m_globalStatus->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);statusRow->addWidget(m_globalStatus,1);auto *statusEnd=label("Minecraft Server Assistant",nullptr,true);statusEnd->setWordWrap(false);statusEnd->setStyleSheet("font-size:11px;");statusRow->addWidget(statusEnd);right->addLayout(statusRow);
     shell->addWidget(content,1);
     connect(&m_manager,&ServerManager::versionsReady,this,[this](const QString &core,const QStringList &versions){
@@ -110,15 +239,44 @@ MainWindow::MainWindow(bool offline,QWidget *parent):QMainWindow(parent),m_manag
         }
     });
     connect(&m_manager,&ServerManager::logLine,this,[this](const QString &id,const QString &line){auto &logs=m_logs[id];logs.append(line);while(logs.size()>3000)logs.removeFirst();if(selectedConsoleId()==id)m_console->appendPlainText(line);if(line.startsWith("[LetsPlayMC] 备份完成：")){m_globalStatus->setText(line);m_globalStatus->setToolTip(line);}});
-    QSettings settings;const QString savedMode=settings.value("ui/themeMode",settings.contains("ui/dark")?(settings.value("ui/dark").toBool()?"dark":"light"):"system").toString();m_accentValue=settings.value("ui/accent","#66b2ff").toString();setThemeMode(savedMode,false);updateProfiles();showPage(0);
+    QSettings settings;const QString savedMode=settings.value("ui/themeMode",settings.contains("ui/dark")?(settings.value("ui/dark").toBool()?"dark":"light"):"system").toString();m_accentValue=settings.value("ui/accent","#1677ff").toString();setThemeMode(savedMode,false);updateProfiles();showPage(0);
     m_updater=new Updater(this);
     connect(m_updater,&Updater::statusChanged,this,[this](const QString &text){if(m_updateStatus)m_updateStatus->setText(text);if(m_updateDialogStatus)m_updateDialogStatus->setText(text);});
     connect(m_updater,&Updater::downloadProgress,this,[this](qint64 received,qint64 total){if(!m_updateDownloadProgress)return;if(total>0){m_updateDownloadProgress->setRange(0,100);m_updateDownloadProgress->setValue(int(qBound(qint64(0),received*100/total,qint64(100))));m_updateDialogStatus->setText(QString("正在下载更新… %1 / %2 MB").arg(received/(1024*1024)).arg(total/(1024*1024)));}else{m_updateDownloadProgress->setRange(0,0);m_updateDialogStatus->setText("正在接收更新数据…");}});
     connect(m_updater,&Updater::failed,this,[this](const QString &text){if(m_updateStatus)m_updateStatus->setText(text);if(m_downloadUpdate)m_downloadUpdate->setEnabled(m_updater->hasUpdate());if(m_updateDialogStatus)m_updateDialogStatus->setText("更新失败："+text);if(m_updateDownloadProgress)m_updateDownloadProgress->setRange(0,100);if(m_updateDialogClose){m_updateDialogClose->setEnabled(true);m_updateDialogClose->setText("关闭");}if(!m_offline)message(text,true);});
     connect(m_updater,&Updater::noUpdate,this,[]{});
     connect(m_updater,&Updater::updateAvailable,this,[this](const QString &version,const QString &notes){if(m_downloadUpdate)m_downloadUpdate->setEnabled(true);if(m_updateStatus)m_updateStatus->setText("发现新版本 v"+version);if(m_offline)return;QMessageBox box(QMessageBox::Information,"发现新版本",QString("检测到新版本 v%1\n\n更新内容：\n%2").arg(version,notes.trimmed().isEmpty()?"此版本未提供更新说明。":notes.left(1200)),QMessageBox::NoButton,this);auto *later=box.addButton("稍后再说",QMessageBox::RejectRole);auto *now=box.addButton("立即更新",QMessageBox::AcceptRole);now->setProperty("primary",true);now->style()->unpolish(now);now->style()->polish(now);box.setDefaultButton(now);box.setEscapeButton(later);box.exec();if(box.clickedButton()==now)startUpdateDownload();});
-    connect(m_updater,&Updater::updateReady,this,[this](const QString &path,const QString &version){if(m_updateStatus)m_updateStatus->setText("更新包已校验，准备重启…");if(m_updateDialogStatus)m_updateDialogStatus->setText(QString("v%1 更新包已校验完成，正在启动更新并重启…").arg(version));if(m_updateDownloadProgress){m_updateDownloadProgress->setRange(0,100);m_updateDownloadProgress->setValue(100);}if(m_updateDialogClose)m_updateDialogClose->setEnabled(false);QTimer::singleShot(1400,this,[this,path]{if(m_manager.busy()){if(m_updateDialogStatus)m_updateDialogStatus->setText("安装任务仍在运行，暂不能应用更新。请结束任务后重试。");if(m_updateDialogClose)m_updateDialogClose->setEnabled(true);return;}for(const auto &p:m_manager.profiles())if(m_manager.isRunning(p.id)){if(m_updateDialogStatus)m_updateDialogStatus->setText("服务端仍在运行，暂不能应用更新。请停止服务端后重试。");if(m_updateDialogClose)m_updateDialogClose->setEnabled(true);return;}QString error;if(m_updater->launchVerifiedUpdate(path,QCoreApplication::applicationPid(),&error))QApplication::quit();else{if(m_updateDialogStatus)m_updateDialogStatus->setText("启动更新失败："+error);if(m_updateDialogClose)m_updateDialogClose->setEnabled(true);message(error,true);}});});
-    if(!m_offline&&settings.value("updates/autoCheck",true).toBool())QTimer::singleShot(2500,this,[this]{QSettings s;m_updater->checkForUpdates(false,s.value("updates/devEnabled",false).toBool());});
+    connect(m_updater,&Updater::updateReady,this,[this](const QString &path,const QString &version){
+        m_updateApplying=true;
+        if(m_downloadUpdate)m_downloadUpdate->setEnabled(false);
+        if(m_updateStatus)m_updateStatus->setText("更新包已校验，准备重启…");
+        if(m_updateDialogStatus)m_updateDialogStatus->setText(QString("v%1 更新包已校验完成，正在准备重启…").arg(version));
+        if(m_updateDownloadProgress){m_updateDownloadProgress->setRange(0,100);m_updateDownloadProgress->setValue(100);}
+        if(m_updateDialogClose)m_updateDialogClose->setEnabled(false);
+        QTimer::singleShot(900,this,[this,path]{
+            QString error;
+            if(m_manager.busy()||m_importing)error="请等待安装、导入或备份任务完成后重试。";
+            for(const auto &p:m_manager.profiles())if(m_manager.isRunning(p.id))error="请先安全停止服务端后重试。";
+            if(error.isEmpty()&&m_updater->launchVerifiedUpdate(path,QCoreApplication::applicationPid(),&error)){
+                if(m_frpcProcess&&m_frpcProcess->state()!=QProcess::NotRunning){m_frpcProcess->terminate();if(!m_frpcProcess->waitForFinished(2500)){m_frpcProcess->kill();m_frpcProcess->waitForFinished(1000);}}
+                QApplication::quit();return;
+            }
+            m_updateApplying=false;
+            if(m_downloadUpdate)m_downloadUpdate->setEnabled(true);
+            if(m_updateDialogStatus)m_updateDialogStatus->setText("暂不能应用更新："+error);
+            if(m_updateDialogClose){m_updateDialogClose->setText("关闭");m_updateDialogClose->setEnabled(true);}
+            message(error,true);
+        });
+    });
+    if(!m_offline){
+        const auto log=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/updates/last-error.txt";
+        if(QFileInfo(log).size()>0){
+            QTimer::singleShot(1200,this,[this,log]{
+                QFile::remove(log);
+                message("上次更新未完成，当前仍在使用原版本。可在设置中重新检查更新。",true);
+            });
+        }else if(settings.value("updates/autoCheck",true).toBool())QTimer::singleShot(2500,this,[this]{QSettings s;m_updater->checkForUpdates(false,s.value("updates/devEnabled",false).toBool());});
+    }
     connect(qApp,&QApplication::paletteChanged,this,[this](const QPalette &){if(m_themeModeValue=="system")setThemeMode("system",false);});
     qApp->installEventFilter(this);
     m_frpcProcess=new QProcess(this);
@@ -132,7 +290,7 @@ MainWindow::MainWindow(bool offline,QWidget *parent):QMainWindow(parent),m_manag
     connect(&m_manager,&ServerManager::playersListed,this,[this](const QString &id,const QStringList &players){m_playerCounts[id]=players.size();if(m_serverTable)updateProfiles();if(id!=selectedConsoleId())return;m_onlinePlayers->clear();m_onlinePlayers->addItems(players);m_onlinePlayers->setProperty("authoritative",true);m_playerSource->setText(QString("服务端 list 指令 · %1 人在线").arg(players.size()));});
     QTimer::singleShot(100,this,&MainWindow::checkPort);
     refreshVersions();
-    if(!m_offline)QTimer::singleShot(400,this,[this]{discoverJava(nullptr);});
+    if(!m_offline)QTimer::singleShot(400,this,[this]{discoverJava();});
 }
 
 void MainWindow::ensureUpdateProgressDialog(){
@@ -148,7 +306,12 @@ void MainWindow::ensureUpdateProgressDialog(){
 }
 void MainWindow::startUpdateDownload(){
     if(!m_updater||!m_updater->hasUpdate()){message("请先检查更新并确认发现了新版本。",true);return;}
-    if(m_manager.busy()){message("安装或导入任务仍在运行，请完成后再更新。",true);return;}
+    if(!m_updater->canApplyUpdate()){
+        if(!QDesktopServices::openUrl(QUrl("https://github.com/shenui6/LetsPlayMC/releases")))message("无法打开官方发布页。",true);
+        return;
+    }
+    if(m_updateApplying||m_updater->inProgress())return;
+    if(m_manager.busy()||m_importing){message("安装或导入任务仍在运行，请完成后再更新。",true);return;}
     for(const auto &p:m_manager.profiles())if(m_manager.isRunning(p.id)){message("请先安全停止所有运行中的服务端，再开始更新。",true);return;}
     ensureUpdateProgressDialog();m_updateDialogStatus->setText("正在连接下载源、检查校验文件并准备下载…");m_updateDownloadProgress->setRange(0,0);m_updateDialogClose->setEnabled(true);m_updateDialogClose->setText("隐藏窗口");m_updateDialog->show();m_updateDialog->raise();
     QStringList mirrors;for(const auto &line:m_mirrorList->toPlainText().split('\n'))if(!line.trimmed().isEmpty())mirrors<<line.trimmed();m_updater->downloadAndInstall(m_updateSource->currentText(),mirrors);
@@ -156,16 +319,48 @@ void MainWindow::startUpdateDownload(){
 
 QWidget *MainWindow::homePage() {
     auto *page=new QWidget;auto *layout=pageLayout(page);
-    auto *headingRow=new QHBoxLayout;auto *titles=new QVBoxLayout;titles->setSpacing(5);titles->addWidget(label("欢迎回来，服主","heading"));titles->addWidget(label("从一个方块开始，创造属于你们的世界。",nullptr,true));headingRow->addLayout(titles,1);m_instanceCount=label("0 个服务端","badge");m_instanceCount->setMaximumHeight(30);headingRow->addWidget(m_instanceCount);layout->addLayout(headingRow);
-    m_hero=new Ui::Hero;auto *heroLayout=new QVBoxLayout(m_hero);heroLayout->setContentsMargins(26,23,26,23);heroLayout->setSpacing(8);
-    heroLayout->addWidget(label("A WORLD OF POSSIBILITIES","eyebrow"));auto *heroTitle=label("下一段冒险，由你开启。");heroTitle->setStyleSheet("font-size:26px;font-weight:600;");heroLayout->addWidget(heroTitle);
-    heroLayout->addWidget(label("选版本、挑核心、筛模组。\n把复杂的准备，交给 LetsPlayMC。",nullptr,true));heroLayout->addStretch();
-    auto *heroButtons=new QHBoxLayout;auto *create=button("创建我的服务端",Ui::Symbol::Plus,true);heroButtons->addWidget(create);auto *guide=button("了解服务端核心",Ui::Symbol::Arrow);heroButtons->addWidget(guide);heroButtons->addStretch();heroLayout->addLayout(heroButtons);connect(create,&QPushButton::clicked,this,[this]{resetEditor();showPage(1);});connect(guide,&QPushButton::clicked,this,[this]{showPage(6);});layout->addWidget(m_hero);
-    auto *section=new QHBoxLayout;section->addWidget(label("我的服务端","section"));section->addStretch();auto *newButton=button("新建",Ui::Symbol::Plus);connect(newButton,&QPushButton::clicked,this,[this]{showPage(6);});section->addWidget(newButton);layout->addLayout(section);
+    auto *banner=new QFrame;banner->setObjectName("dashboardBanner");auto *b=cardLayout(banner);auto *toolbar=new QHBoxLayout;
+    auto *title=new QVBoxLayout;title->setSpacing(4);title->addWidget(label("首页 / 实时监控","eyebrow"));title->addWidget(label("本机资源概览","heading"));title->addWidget(label("系统总用量 · 每秒更新 · 最近 60 秒",nullptr,true));toolbar->addLayout(title,1);
+    auto *all=button("服务器列表",Ui::Symbol::Mods);auto *create=button("新建服务器",Ui::Symbol::Plus,true);toolbar->addWidget(all);toolbar->addWidget(create);b->addLayout(toolbar);layout->addWidget(banner);
+    connect(create,&QPushButton::clicked,this,[this]{resetEditor();showPage(1);});connect(all,&QPushButton::clicked,this,[this]{showPage(6);});
+    auto *grid=new QHBoxLayout;grid->setSpacing(12);
+    struct Card { QLabel *value;QLabel *detail;UsagePlot *plot; };
+    const auto metric=[grid](const QString &title,const char *id,bool percent,QColor first,QColor second={}){
+        auto *card=Ui::card();card->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);auto *box=cardLayout(card);box->setContentsMargins(14,13,14,13);box->setSpacing(5);
+        box->addWidget(label(title,"section"));auto *value=label("正在采样","metricValue");value->setTextInteractionFlags(Qt::TextSelectableByMouse);box->addWidget(value);
+        auto *detail=label("—",nullptr,true);detail->setMinimumHeight(21);box->addWidget(detail);
+        auto *plot=new UsagePlot(percent,first,second);plot->setObjectName(id);plot->setAccessibleName(title+"最近 60 秒区域图");box->addWidget(plot);
+        grid->addWidget(card,1);return Card{value,detail,plot};
+    };
+    const auto cpu=metric("CPU 占用","cpuUsagePlot",true,"#1677ff");
+    const auto ram=metric("内存占用","memoryUsagePlot",true,"#8548f5");
+    const auto disk=metric("磁盘读写","diskUsagePlot",false,"#e38b18","#ec3d92");
+    const auto net=metric("网络流量","networkUsagePlot",false,"#0297bb","#05a875");
+    layout->addLayout(grid);
+    auto *timer=new QTimer(page);timer->setInterval(1000);auto sampler=std::make_shared<SystemUsageSampler>();
+    auto tick=[this,cpu,ram,disk,net,sampler]{
+        const auto usage=sampler->sample();
+        for(auto *plot:{cpu.plot,ram.plot,disk.plot,net.plot})plot->setDark(m_dark);
+        const auto percent=[](double n){return QString::number(n,'f',1)+"%";};
+        if(usage.cpuPercent){
+            cpu.value->setText(percent(*usage.cpuPercent));cpu.detail->setText(QString("等效 %1 / %2 逻辑核").arg(*usage.cpuPercent*usage.logicalCores/100.0,0,'f',1).arg(usage.logicalCores));
+            cpu.plot->append(SystemUsage::Rates{*usage.cpuPercent,0});
+        }else{cpu.value->setText("—");cpu.detail->setText(QString("%1 个逻辑核心").arg(usage.logicalCores));cpu.plot->append(std::nullopt);}
+        if(usage.memory){
+            const auto mem=*usage.memory;const double used=100.0*mem.used/mem.total;
+            ram.value->setText(percent(used));ram.detail->setText(QString("%1 / %2 MiB").arg(mem.used/1048576).arg(mem.total/1048576));ram.plot->append(SystemUsage::Rates{used,0});
+        }else{ram.value->setText("—");ram.detail->setText("系统未提供数据");ram.plot->append(std::nullopt);}
+        auto rates=[](const Card &card,const auto &data,const char *first,const char *second){
+            card.value->setText(data?rateText(data->first):QString("—"));
+            card.detail->setText(data?QString("%1 · %2 %3").arg(QString::fromUtf8(first),QString::fromUtf8(second),rateText(data->second)):QString("暂无有效采样"));
+            card.plot->append(data);
+        };
+        rates(disk,usage.disk,"读取","写入");rates(net,usage.network,"上传","下载");
+    };
+    connect(timer,&QTimer::timeout,page,tick);tick();timer->start();
+    auto *servers=new QHBoxLayout;servers->addWidget(label("服务器","section"));m_instanceCount=label("0 个服务端","badge");servers->addWidget(m_instanceCount);servers->addStretch();layout->addLayout(servers);
     m_serverContainer=new QWidget;m_serverLayout=new QVBoxLayout(m_serverContainer);m_serverLayout->setContentsMargins(0,0,0,0);m_serverLayout->setSpacing(12);layout->addWidget(m_serverContainer);
-    auto *quick=new QHBoxLayout;quick->setSpacing(14);
-    const QList<QPair<QString,QString>> tips={{"本地智能筛选","读取 Mod 元数据，隔离客户端模组"},{"选择合适的核心","模组服与插件服，各有合适的选择"},{"安心管理世界","实时日志、控制台指令与停服备份"}};
-    for(int i=0;i<tips.size();++i){auto *c=Ui::card();auto *l=cardLayout(c);auto *n=label(QString("0%1").arg(i+1),"eyebrow");l->addWidget(n);l->addWidget(label(tips[i].first,"section"));l->addWidget(label(tips[i].second,nullptr,true));quick->addWidget(c,1);}layout->addLayout(quick);layout->addStretch();return scrollPage(page);
+    layout->addStretch();return scrollPage(page);
 }
 
 QWidget *MainWindow::serverListPage() {
@@ -195,43 +390,353 @@ QWidget *MainWindow::serverPropertiesPage() {
 }
 
 QWidget *MainWindow::tunnelPage(){
-    auto *page=new QWidget;auto *layout=pageLayout(page);heading(layout,"FRP 隧道","将已在服务商面板创建的公网映射关联到本地 Minecraft 服务端。登录和隧道创建在服务商网站完成，助手不保存凭据。");
-    auto *provider=Ui::card();auto *pl=cardLayout(provider);pl->addWidget(label("服务商与隧道","section"));
+    auto *page=new QWidget;auto *layout=pageLayout(page);heading(layout,"隧道","选择当前 Minecraft 服务端使用的公网隧道。");
+    m_tunnelWarning=label("");m_tunnelWarning->setObjectName("tunnelMismatchWarning");m_tunnelWarning->setTextFormat(Qt::PlainText);m_tunnelWarning->hide();layout->addWidget(m_tunnelWarning);
+    auto *provider=Ui::card();auto *pl=cardLayout(provider);
     m_tunnelProvider=new QComboBox;m_tunnelProvider->setObjectName("tunnelProvider");populateFrpProviders(m_tunnelProvider);
-    auto *row=new QHBoxLayout;row->addWidget(label("服务商"));row->addWidget(m_tunnelProvider,1);auto *site=button("访问官网",Ui::Symbol::Arrow,true);site->setObjectName("tunnelVisitProvider");row->addWidget(site);pl->addLayout(row);
-    m_tunnelStatus=label("选择服务商时自动检查当前登录状态。",nullptr,true);m_tunnelStatus->setObjectName("tunnelStatus");pl->addWidget(m_tunnelStatus);
-    auto *form=new QFormLayout;m_tunnelHost=new QLineEdit;m_tunnelHost->setObjectName("tunnelPublicHost");m_tunnelHost->setPlaceholderText("服务商分配的公网域名或 IP");m_tunnelRemotePort=new QSpinBox;m_tunnelRemotePort->setRange(1,65535);m_tunnelRemotePort->setObjectName("tunnelPublicPort");m_tunnelLocalPort=new QSpinBox;m_tunnelLocalPort->setRange(1,65535);m_tunnelLocalPort->setObjectName("tunnelLocalPort");form->addRow("公网地址",m_tunnelHost);form->addRow("公网端口",m_tunnelRemotePort);form->addRow("本地服务端口",m_tunnelLocalPort);pl->addLayout(form);
-    auto *actions=new QHBoxLayout;auto *autoConfig=button("自动配置",Ui::Symbol::Check,true);autoConfig->setObjectName("autoConfigureTunnel");auto *save=button("保存隧道映射",Ui::Symbol::Check);save->setObjectName("saveTunnel");actions->addWidget(autoConfig);actions->addWidget(save);actions->addStretch();pl->addLayout(actions);layout->addWidget(provider);
-    auto *frpcCard=Ui::card();auto *fl=cardLayout(frpcCard);fl->addWidget(label("FRPC 客户端配置","section"));fl->addWidget(label("便携版已内置 FRPC（Apache-2.0）。选择本机 FRP 配置文件即可；配置中的服务端凭据由 FRPC 读取，LetsPlayMC 只保存文件路径。",nullptr,true));
-    auto *configRow=new QHBoxLayout;m_frpcConfig=new QLineEdit;m_frpcConfig->setObjectName("frpcConfigPath");m_frpcConfig->setReadOnly(true);m_frpcConfig->setPlaceholderText("选择已有的 FRP 配置文件");auto *browseConfig=button("选择配置文件",Ui::Symbol::Folder);browseConfig->setObjectName("browseFrpcConfig");configRow->addWidget(m_frpcConfig,1);configRow->addWidget(browseConfig);fl->addLayout(configRow);layout->addWidget(frpcCard);
-    auto *guide=Ui::card();auto *gl=cardLayout(guide);gl->addWidget(label("隧道状态与安全说明","section"));gl->addWidget(label("此版本暂不声称已登录或读取远端隧道占用：六家服务商没有可在未授权状态下通用调用的公开接口。创建/选择隧道请在服务商控制台进行，再将分配地址、端口填入此页。灰色占用状态、账号登录态和远程自动改端口需服务商提供官方 API 后才能可靠实现。",nullptr,true));layout->addWidget(guide);layout->addStretch();
-    connect(site,&QPushButton::clicked,this,[this]{openFrpPortal(false);});
-    connect(m_tunnelProvider,&QComboBox::currentTextChanged,this,[this]{QSettings st;const QString key="tunnels/"+m_selectedServerId+"/";m_tunnelHost->setText(st.value(key+"host").toString());m_tunnelRemotePort->setValue(st.value(key+"remotePort",25565).toInt());if(m_frpcConfig)m_frpcConfig->setText(st.value(key+"frpcConfig").toString());refreshFrpcControls();if(!m_loadingTunnel&&m_pages->currentIndex()==8)checkFrpProvider();});
-    connect(autoConfig,&QPushButton::clicked,this,[this]{const auto p=profile(m_selectedServerId);if(p.id.isEmpty())return;m_tunnelLocalPort->setValue(p.port);m_tunnelStatus->setText(QString("已按本地服务端口 %1 生成映射建议。请在服务商面板同步此端口后保存。 ").arg(p.port));});
-    connect(save,&QPushButton::clicked,this,[this]{configureTunnel(false);});
-    connect(browseConfig,&QPushButton::clicked,this,[this]{const QString path=QFileDialog::getOpenFileName(this,"选择 FRP 配置文件",QStandardPaths::writableLocation(QStandardPaths::HomeLocation),"FRP 配置 (*.toml *.ini *.yaml *.yml *.json);;所有文件 (*)");if(path.isEmpty())return;m_frpcConfig->setText(path);QSettings().setValue("tunnels/"+m_selectedServerId+"/frpcConfig",path);refreshFrpcControls();});
+    auto *row=new QHBoxLayout;row->addWidget(m_tunnelProvider,1);auto *site=button("访问官网",Ui::Symbol::External);site->setObjectName("tunnelVisitProvider");row->addWidget(site);
+    m_tunnelLogin=button("登录",Ui::Symbol::Arrow);row->addWidget(m_tunnelLogin);pl->addLayout(row);
+    auto *choices=new QHBoxLayout;m_tunnelChoice=new QComboBox;m_tunnelChoice->setObjectName("remoteTunnels");choices->addWidget(m_tunnelChoice,1);
+    m_tunnelRefresh=button("刷新",Ui::Symbol::Refresh);choices->addWidget(m_tunnelRefresh);pl->addLayout(choices);
+    m_tunnelStatus=label("",nullptr,true);m_tunnelStatus->setObjectName("tunnelStatus");pl->addWidget(m_tunnelStatus);
+    m_tunnelDetails=label("",nullptr,true);m_tunnelDetails->setTextFormat(Qt::PlainText);pl->addWidget(m_tunnelDetails);
+    auto *cfg=new QHBoxLayout;m_frpcConfig=new QLineEdit;m_frpcConfig->setObjectName("frpcConfigPath");m_frpcConfig->setReadOnly(true);m_frpcConfig->setPlaceholderText("服务商导出的 FRPC 配置");m_tunnelImport=button("导入配置",Ui::Symbol::Folder);cfg->addWidget(m_frpcConfig,1);cfg->addWidget(m_tunnelImport);pl->addLayout(cfg);layout->addWidget(provider);
+    connect(m_tunnelImport,&QPushButton::clicked,this,&MainWindow::importTunnelConfig);
+    m_tunnelCreate=Ui::card();auto *creation=cardLayout(static_cast<QFrame *>(m_tunnelCreate));creation->addWidget(label("创建新隧道","section"));
+    auto *form=new QFormLayout;m_tunnelName=new QLineEdit;m_tunnelName->setMaxLength(22);form->addRow("名称",m_tunnelName);
+    m_tunnelNode=new QComboBox;form->addRow("节点",m_tunnelNode);
+    m_tunnelLocalPort=new QSpinBox;m_tunnelLocalPort->setObjectName("tunnelLocalPort");m_tunnelLocalPort->setRange(1,65535);form->addRow("本地端口（TCP）",m_tunnelLocalPort);
+    m_tunnelRemotePort=new QSpinBox;m_tunnelRemotePort->setObjectName("tunnelPublicPort");m_tunnelRemotePort->setRange(1,65535);form->addRow("远程端口",m_tunnelRemotePort);creation->addLayout(form);
+    m_tunnelAdvanced=new QGroupBox("高级配置");auto *advancedLayout=new QVBoxLayout(m_tunnelAdvanced);m_tunnelEncrypt=new QCheckBox("传输加密");m_tunnelCompress=new QCheckBox("传输压缩");advancedLayout->addWidget(m_tunnelEncrypt);advancedLayout->addWidget(m_tunnelCompress);creation->addWidget(m_tunnelAdvanced);
+    auto *actions=new QHBoxLayout;auto *autoConfig=button("自动配置",Ui::Symbol::Check);autoConfig->setObjectName("autoConfigureTunnel");m_tunnelCreateButton=button("创建隧道",Ui::Symbol::Plus,true);actions->addWidget(autoConfig);actions->addStretch();actions->addWidget(m_tunnelCreateButton);creation->addLayout(actions);
+    layout->addWidget(m_tunnelCreate);m_tunnelCreate->hide();layout->addStretch();
+    connect(m_tunnelProvider,&QComboBox::currentTextChanged,this,[this]{if(!m_loadingTunnel)refreshRemoteTunnels();});
+    connect(m_tunnelChoice,&QComboBox::activated,this,[this]{selectTunnel();});
+    connect(m_tunnelRefresh,&QPushButton::clicked,this,&MainWindow::refreshRemoteTunnels);
+    connect(site,&QPushButton::clicked,this,[this]{openFrpPortal(false);});connect(m_tunnelLogin,&QPushButton::clicked,this,&MainWindow::connectFrpAccount);
+    connect(autoConfig,&QPushButton::clicked,this,[this]{
+        const auto p=profile(m_selectedServerId);
+        if(p.id.isEmpty()||m_tunnelNode->currentIndex()<0)return;
+        m_tunnelLocalPort->setValue(p.port);
+        m_tunnelRemotePort->setValue(m_tunnelProvider->currentText()=="SakuraFRP"?0:qBound(m_tunnelRemotePort->minimum(),p.port,m_tunnelRemotePort->maximum()));
+        if(m_tunnelName->text().isEmpty())m_tunnelName->setText("mc_"+p.id.left(8));
+    });
+    connect(m_tunnelCreateButton,&QPushButton::clicked,this,&MainWindow::createRemoteTunnel);
+    connect(m_tunnelNode,&QComboBox::currentIndexChanged,this,[this,autoConfig]{
+        const auto provider=m_tunnelProvider->currentText();const auto node=m_tunnelNode->currentData().toJsonObject();
+        const bool sakura=provider=="SakuraFRP";const auto account=m_frpAccount.value(provider);
+        const auto rules=frpNodeRules(provider,node,account);const bool usable=rules.usable;
+        m_tunnelRemotePort->setRange(sakura?0:rules.usable?rules.firstPort:1,rules.usable?rules.lastPort:65535);
+        m_tunnelRemotePort->setSpecialValueText(sakura?"由服务商分配":QString());
+        m_tunnelRemotePort->setToolTip(rules.restricted&&rules.usable?QString("节点允许的公网端口：%1–%2").arg(rules.firstPort).arg(rules.lastPort):QString());
+        m_tunnelRemotePort->setEnabled(usable);m_tunnelCreateButton->setEnabled(usable);autoConfig->setEnabled(usable);
+    });
+    autoConfig->setEnabled(false);
+    m_tunnelImport->setEnabled(false);
     return scrollPage(page);
 }
+
 void MainWindow::openFrpPortal(bool login){
-    const QString name=m_tunnelProvider&&m_pages->currentIndex()==8?m_tunnelProvider->currentText():m_frpProvider->currentText();
-    QComboBox *provider=m_tunnelProvider&&m_pages->currentIndex()==8?m_tunnelProvider:m_frpProvider;
-    const QString url=provider->currentData(login?Qt::UserRole+1:Qt::UserRole).toString();
-    if(url.isEmpty()||!QDesktopServices::openUrl(QUrl(url))){message(login?"无法打开服务商登录页面，请检查系统浏览器设置。":"无法打开服务商官网，请检查系统浏览器设置。",true);return;}
-    if(login)message("已打开 "+name+" 登录页面。登录状态无法从外部浏览器自动确认；请登录后返回继续配置。应用不会读取浏览器 Cookie，也不会保存密码或 Token。");
+    const auto *provider=m_pages->currentIndex()==8?m_tunnelProvider:m_frpProvider;
+    const QUrl url(provider->currentData(login?Qt::UserRole+1:Qt::UserRole).toString());
+    if(url.isEmpty()||!QDesktopServices::openUrl(url))message("无法打开服务商页面。",true);
 }
+
 void MainWindow::checkFrpProvider(){
-    const bool tunnel=m_pages->currentIndex()==8;const QString name=tunnel?m_tunnelProvider->currentText():m_frpProvider->currentText();QLabel *status=tunnel?m_tunnelStatus:m_frpStatus;
-    if(status)status->setText(name+"：等待在服务商页面登录");
-    QMessageBox box(QMessageBox::Information,"请登录 FRP 服务商",QString("将为 %1 打开登录页面。登录状态无法在外部浏览器间共享，LetsPlayMC 不会读取浏览器 Cookie 或保存密码、Token。登录后请返回应用继续配置隧道。").arg(name),QMessageBox::NoButton,this);
-    auto *later=box.addButton("稍后再说",QMessageBox::RejectRole);auto *visit=box.addButton("前往登录",QMessageBox::AcceptRole);visit->setObjectName("loginFrpProvider");visit->setProperty("primary",true);visit->style()->unpolish(visit);visit->style()->polish(visit);box.setDefaultButton(visit);box.exec();
-    if(box.clickedButton()==visit){openFrpPortal(true);if(status)status->setText("已打开 "+name+" 登录页面；请在浏览器登录后返回。应用无法读取外部浏览器登录状态。");}
-    else if(box.clickedButton()==later&&status)status->setText(name+" 登录状态未验证。选择此服务商时可再次打开登录页面。");
+    const auto provider=m_frpProvider->currentText();const bool connected=m_frpAccount.contains(provider);
+    const auto info=m_frpAccount.value(provider);
+    m_frpConnect->setText(hasFrpApi(provider)?(connected?"切换账户":"连接账户"):"打开登录页面");
+    m_frpConnect->setEnabled(!m_frpConnecting.contains(provider));
+    m_frpDisconnect->setVisible(connected);
+    m_frpStatus->setTextFormat(Qt::PlainText);
+    auto contact=info.value("email").toString();if(contact.isEmpty())contact=info.value("phone").toString();
+    const auto name=info.value("username").toString(info.value("name").toString());
+    m_frpStatus->setText(m_frpConnecting.contains(provider)?provider+" · 正在验证账户…":hasFrpApi(provider)?(connected?QString("%1 · 账户可用：%2%3").arg(provider,name,contact.isEmpty()?QString():" · "+contact):provider+" · 未连接"):"此服务商当前通过官方面板管理隧道。");
 }
-void MainWindow::configureTunnel(bool force){
-    const auto p=profile(m_selectedServerId);if(p.id.isEmpty()){message("请先从服务器列表中选择一台服务端。",true);return;}
-    const QString provider=m_tunnelProvider->currentText(),host=m_tunnelHost->text().trimmed();const int remote=m_tunnelRemotePort->value(),local=m_tunnelLocalPort->value();if(host.isEmpty()){message("请先从服务商控制台创建隧道，并填写公网域名或 IP。",true);return;}
-    if(local!=p.port&&!force){QMessageBox box(QMessageBox::Warning,"隧道与本地端口不匹配",QString("当前本地服务端口为 %1，所选隧道映射到本地端口 %2。可先点“自动配置”让映射建议匹配本地端口，或强制保存当前设置。").arg(p.port).arg(local),QMessageBox::NoButton,this);auto *forceButton=box.addButton("强制使用",QMessageBox::RejectRole);auto *decline=box.addButton("不使用此隧道",QMessageBox::AcceptRole);decline->setProperty("primary",true);decline->style()->unpolish(decline);decline->style()->polish(decline);box.setDefaultButton(decline);box.exec();if(box.clickedButton()==decline){QSettings().setValue("tunnels/"+p.id+"/enabled",false);m_tunnelStatus->setText("已选择不使用此隧道；可点击自动配置后重新保存。");return;}if(box.clickedButton()!=forceButton)return;force=true;}
-    QSettings st;const QString key="tunnels/"+p.id+"/";st.setValue(key+"provider",provider);st.setValue(key+"host",host);st.setValue(key+"remotePort",remote);st.setValue(key+"localPort",local);st.setValue(key+"enabled",true);m_tunnelStatus->setText(QString("映射已保存在本机：%1:%2 → localhost:%3。请按服务商要求启动 frpc 客户端。").arg(host).arg(remote).arg(local));refreshFrpcControls();message("隧道映射已保存。本机没有保存账号、密码或 Token。");
+
+void MainWindow::connectFrpAccount(){
+    const auto provider=(m_pages->currentIndex()==8?m_tunnelProvider:m_frpProvider)->currentText();
+    if(!hasFrpApi(provider)){openFrpPortal(true);return;}
+    if(m_offline||m_frpConnecting.contains(provider))return;
+    QDialog dialog(this);
+    dialog.setObjectName("frpAccountDialog");
+    dialog.setWindowTitle("连接 "+provider);
+    auto *layout=new QVBoxLayout(&dialog);
+    auto *instructions=label(provider=="OpenFRP"?"在 OpenFRP 面板的个人中心复制「第三方客户端安全登录」授权，再粘贴到这里。授权仅保留在内存中。":QString("在 %1 面板复制访问令牌，再粘贴到这里。令牌仅保留在内存中。").arg(provider));
+    instructions->setMinimumWidth(360);
+    layout->addWidget(instructions);
+    auto *credential=new QLineEdit;
+    credential->setObjectName("frpAccountCredential");
+    credential->setAccessibleName("账户授权");
+    credential->setEchoMode(QLineEdit::Password);
+    layout->addWidget(credential);
+    auto *buttons=new QDialogButtonBox;
+    auto *portal=buttons->addButton("打开登录页面",QDialogButtonBox::ActionRole);
+    portal->setObjectName("frpAccountOpenLogin");
+    buttons->addButton("取消",QDialogButtonBox::RejectRole);
+    auto *confirm=buttons->addButton("连接",QDialogButtonBox::AcceptRole);
+    confirm->setProperty("primary",true);
+    confirm->setDefault(true);
+    confirm->setEnabled(false);
+    layout->addWidget(buttons);
+    connect(credential,&QLineEdit::textChanged,&dialog,[confirm](const QString &text){confirm->setEnabled(!text.trimmed().isEmpty());});
+    connect(portal,&QPushButton::clicked,&dialog,[this]{openFrpPortal(true);});
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    credential->setFocus();
+    if(dialog.exec()!=QDialog::Accepted)return;
+    const auto auth=credential->text().trimmed().toUtf8();if(auth.isEmpty()||auth.contains('\r')||auth.contains('\n'))return;
+    const auto previous=m_frpAuth.value(provider);
+    const auto previousAccount=m_frpAccount.take(provider);
+    m_frpAuth[provider]=auth;++m_frpSessions[provider];m_frpConnecting.insert(provider);checkFrpProvider();
+    if(m_pages->currentIndex()==8)refreshRemoteTunnels();
+    frpRequest(provider,"getUserInfo",{},[this,provider,previous,previousAccount](QJsonObject data,const QString &error){
+        m_frpConnecting.remove(provider);
+        auto account=data.value("data").toObject();
+        if(!error.isEmpty()||account.isEmpty()||account.value("ban").toBool()||account.value("ban").isObject()){
+            if(previousAccount.isEmpty())m_frpAuth.remove(provider);
+            else {m_frpAuth[provider]=previous;m_frpAccount[provider]=previousAccount;}
+            checkFrpProvider();
+            if(m_pages->currentIndex()==8&&m_tunnelProvider->currentText()==provider)refreshRemoteTunnels();
+            message(error.isEmpty()?"服务商未返回可用的账户信息。":error,true);return;
+        }
+        m_frpAccount[provider]=QJsonObject{{"name",account.value("name")},{"username",account.value("username")},
+            {"email",account.value("email")},{"phone",account.value("phone")},{"group",account.value("group")},
+            {"usergroup",account.value("usergroup")},{"realname",account.value("realname")}};
+        checkFrpProvider();
+        if(m_pages->currentIndex()==8&&m_tunnelProvider->currentText()==provider)refreshRemoteTunnels();
+    });
+}
+
+void MainWindow::frpRequest(const QString &provider,const QString &operation,const QJsonObject &payload,std::function<void(QJsonObject,QString)> done,int attempt){
+    if(!m_frpNet)m_frpNet=new QNetworkAccessManager(this);
+    const bool sakura=provider=="SakuraFRP";
+    const bool chml=provider=="ChmlFrp";
+    const bool creating=operation=="newProxy";
+    static const QHash<QString,QString> sakuraPaths{{"getUserInfo","user/info"},{"getUserProxies","tunnels"},{"getNodeList","nodes"},{"newProxy","tunnels"}};
+    static const QHash<QString,QString> chmlPaths{{"getUserInfo","userinfo"},{"getUserProxies","tunnel"},{"getNodeList","node"},{"newProxy","create_tunnel"}};
+    QNetworkRequest request(QUrl(sakura?"https://api.natfrp.com/v4/"+sakuraPaths.value(operation):chml?"https://cf-v2.uapis.cn/"+chmlPaths.value(operation):"https://api.openfrp.net/frp/api/"+operation));
+    request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");request.setHeader(QNetworkRequest::UserAgentHeader,"LetsPlayMC/" LETSPLAYMC_VERSION);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);request.setTransferTimeout(10000);
+    auto body=QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    if(chml){
+        if(creating){auto args=payload;args["token"]=QString::fromUtf8(m_frpAuth.value(provider));body=QJsonDocument(args).toJson(QJsonDocument::Compact);}
+        else {request.setHeader(QNetworkRequest::ContentTypeHeader,"application/x-www-form-urlencoded");body="token="+QUrl::toPercentEncoding(QString::fromUtf8(m_frpAuth.value(provider)));}
+    }else request.setRawHeader("Authorization",(sakura?QByteArray("Bearer "):QByteArray())+m_frpAuth.value(provider));
+    const int session=m_frpSessions.value(provider);auto *reply=!creating&&(sakura||(chml&&operation=="getNodeList"))?m_frpNet->get(request):m_frpNet->post(request,body);
+    connect(reply,&QNetworkReply::finished,this,[this,reply,session,provider,sakura,chml,creating,operation,payload,attempt,done=std::move(done)]{
+        const int http=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();const auto doc=QJsonDocument::fromJson(reply->readAll());auto json=doc.object();
+        const auto renewed=reply->rawHeader("Authorization");const bool shape=sakura?(operation=="getUserProxies"?doc.isArray():doc.isObject()):chml?json.value("state").toString()=="success":json.value("flag").toBool();
+        const bool ok=reply->error()==QNetworkReply::NoError&&http>=200&&http<300&&shape;reply->deleteLater();
+        if(session!=m_frpSessions.value(provider))return;
+        if(!ok){
+            if(!creating&&attempt<3&&(http==0||http==429||http>=500)){
+                QTimer::singleShot(attempt*500,this,[this,session,provider,operation,payload,attempt,done]{if(session==m_frpSessions.value(provider))frpRequest(provider,operation,payload,done,attempt+1);});return;
+            }
+            const int code=chml?json.value("code").toInt(http):http;
+            done({},code==401||code==403?"授权无效或权限不足，请检查账户或重新连接 "+provider:QString("%1 请求失败（%2），请稍后刷新或从面板检查权限。").arg(provider,code?QString::number(code):"网络或 TLS 错误"));return;
+        }
+        if(provider=="OpenFRP"&&!renewed.isEmpty()&&!renewed.contains('\r')&&!renewed.contains('\n'))m_frpAuth[provider]=renewed;
+        if(chml&&(operation=="getUserProxies"||operation=="getNodeList")){
+            const auto data=json.value("data");if(!data.isArray()){done({},"ChmlFrp 返回了无法识别的列表。");return;}
+            QJsonArray list;
+            for(const auto &value:data.toArray()){
+                const auto item=value.toObject();if(item.value("id").isUndefined())continue;
+                if(operation=="getNodeList"){list.append(item);continue;}
+                const auto port=item.value("dorp").toVariant().toInt();const auto host=item.value("ip").toString();
+                list.append(QJsonObject{{"id",item.value("id")},{"proxyName",item.value("name")},{"proxyType",item.value("type")},
+                    {"localIp",item.value("localip")},{"localPort",item.value("nport")},{"remotePort",port},
+                    {"status",item.value("nodestate").toString()=="online"},{"online",item.value("state").toString()=="online"},
+                    {"connectAddress",port>0&&!host.isEmpty()?QString("%1:%2").arg(host).arg(port):item.value("dorp").toString()}});
+            }
+            json=QJsonObject{{"data",QJsonObject{{"list",list}}}};
+        }
+        if(sakura){
+            if(operation=="getUserProxies"){
+                QJsonArray list;
+                for(const auto &value:doc.array()){
+                    const auto p=value.toObject();if(p.isEmpty())continue;
+                    list.append(QJsonObject{{"id",p.value("id")},{"proxyName",p.value("name")},{"proxyType",p.value("type")},
+                        {"localIp",p.value("local_ip")},{"localPort",p.value("local_port")},{"remotePort",p.value("remote").toVariant().toInt()},
+                        {"status",p.value("status").toInt(-1)==0},{"online",p.value("online")},{"connectAddress",p.value("remote")}});
+                }
+                json=QJsonObject{{"data",QJsonObject{{"list",list}}}};
+            }else if(operation=="getNodeList"){
+                QJsonArray list;
+                for(auto i=json.constBegin();i!=json.constEnd();++i){bool valid=false;const auto id=i.key().toInt(&valid);auto n=i.value().toObject();if(!valid||n.isEmpty())continue;n["id"]=id;list.append(n);}
+                json=QJsonObject{{"data",QJsonObject{{"list",list}}}};
+            }else json=QJsonObject{{"data",json}};
+        }
+        done(json,{});
+    });
+}
+
+void MainWindow::loadTunnelPage(){
+    const auto p=profile(m_selectedServerId);if(p.id.isEmpty())return;
+    const QString key="tunnels/"+p.id+"/";QSettings st;
+    m_loadingTunnel=true;m_tunnelProvider->setCurrentText(st.value(key+"provider","OpenFRP").toString());m_loadingTunnel=false;
+    m_tunnelLocalPort->setValue(p.port);m_tunnelDetails->clear();m_frpcConfig->clear();
+    refreshTunnelWarning();refreshRemoteTunnels();
+}
+
+void MainWindow::refreshTunnelWarning(){
+    const auto p=profile(m_selectedServerId);const QString key="tunnels/"+p.id+"/";QSettings st;
+    const Frp::Mapping target{{},st.value(key+"type","tcp").toString().toLower(),st.value(key+"localHost","127.0.0.1").toString(),{},st.value(key+"localPort",p.port).toInt()};
+    const bool mismatch=!p.id.isEmpty()&&st.value(key+"enabled",false).toBool()&&!target.matches(p.port);
+    m_tunnelWarning->setText(mismatch?QString("隧道不匹配：当前使用 %1 %2:%3，服务器要求本机 TCP %4。").arg(target.type.toUpper(),target.localHost).arg(target.localPort).arg(p.port):QString());m_tunnelWarning->setVisible(mismatch);
+}
+
+bool MainWindow::confirmTunnelTarget(const QString &type, int port, const QString &host){
+    const auto p=profile(m_selectedServerId);
+    if(Frp::Mapping{{},type,host,{},port}.matches(p.port))return true;
+    QMessageBox box(QMessageBox::Warning,"隧道不匹配",QString("所选隧道指向 %1 %2:%3，当前服务器需要本机 TCP %4。").arg(type.toUpper(),host).arg(port).arg(p.port),QMessageBox::NoButton,this);
+    box.setTextFormat(Qt::PlainText);
+    auto *other=box.addButton("使用其他隧道",QMessageBox::AcceptRole);other->setProperty("primary",true);
+    auto *force=box.addButton("强制使用此隧道",QMessageBox::RejectRole);box.setDefaultButton(other);box.setEscapeButton(other);box.exec();
+    return box.clickedButton()==force;
+}
+
+void MainWindow::restoreTunnelChoice(){
+    QSettings st;const QString key="tunnels/"+m_selectedServerId+"/";
+    if(st.value(key+"provider").toString()!=m_tunnelProvider->currentText()){m_tunnelChoice->setCurrentIndex(0);return;}
+    const auto saved=st.value(key+"remoteId").toString();
+    if(!saved.isEmpty())for(int i=1;i<m_tunnelChoice->count();++i){
+        if(m_tunnelChoice->itemData(i).toJsonObject().value("id").toVariant().toString()==saved){m_tunnelChoice->setCurrentIndex(i);return;}
+    }
+    m_tunnelChoice->setCurrentIndex(0);
+}
+
+void MainWindow::importTunnelConfig(){
+    const auto p=profile(m_selectedServerId);if(p.id.isEmpty())return;
+    const auto provider=m_tunnelProvider->currentText();
+    const auto remote=hasFrpApi(provider)?m_tunnelChoice->currentData().toJsonObject():QJsonObject{};
+    if(hasFrpApi(provider)&&remote.isEmpty())return;
+    const auto path=QFileDialog::getOpenFileName(this,"导入服务商的单隧道 FRPC 配置",{},"FRP 配置 (*.toml *.ini *.yaml *.yml *.json)");
+    if(path.isEmpty())return;
+    QByteArray fingerprint;
+    const auto config=Frp::loadConfig(path,&fingerprint);
+    if(!config.valid()||config.publicHost.isEmpty()){message("无法读取此配置。请选择含节点地址和单个隧道的 FRPC 配置文件。",true);return;}
+    if(!remote.isEmpty()&&(config.type!=remote.value("proxyType").toString().toLower()||config.localPort!=remote.value("localPort").toVariant().toInt()||config.publicPort!=remote.value("remotePort").toVariant().toInt())){
+        message("此配置的协议或端口与选中的远程隧道不同。请从面板重新导出该隧道的配置。",true);return;
+    }
+    if(!confirmTunnelTarget(config.type,config.localPort,config.localHost))return;
+    QSettings st;const QString key="tunnels/"+p.id+"/";
+    if(remote.isEmpty())st.remove(key+"remoteId");
+    st.setValue(key+"provider",provider);st.setValue(key+"frpcConfig",path);st.setValue(key+"frpcFingerprint",fingerprint);st.setValue(key+"enabled",true);
+    st.setValue(key+"host",config.publicHost);
+    st.setValue(key+"localHost",config.localHost);st.setValue(key+"localPort",config.localPort);st.setValue(key+"remotePort",config.publicPort);st.setValue(key+"type",config.type);
+    m_frpcConfig->setText(path);
+    m_tunnelDetails->setText(QString("%1 · %2 → %3:%4").arg(config.name,config.type.toUpper(),config.localHost).arg(config.localPort));
+    refreshTunnelWarning();refreshFrpcControls();
+}
+
+void MainWindow::refreshRemoteTunnels(){
+    const int serial=++m_tunnelRequest;const auto provider=m_tunnelProvider->currentText();const bool supported=hasFrpApi(provider);
+    m_tunnelCreate->hide();m_tunnelChoice->clear();m_tunnelChoice->addItem("选择已有隧道");m_tunnelChoice->setEnabled(false);
+    m_tunnelDetails->clear();m_frpcConfig->clear();m_tunnelNode->clear();m_tunnelRefresh->setEnabled(supported&&m_frpAccount.contains(provider));
+    m_tunnelImport->setEnabled(!supported&&!m_selectedServerId.isEmpty());
+    m_tunnelLogin->setText(supported?"连接账户":"打开登录页面");
+    m_tunnelLogin->setEnabled(!m_frpConnecting.contains(provider));
+    const QString key="tunnels/"+m_selectedServerId+"/";
+    if(!supported){
+        m_tunnelStatus->setText("此服务商通过面板导出的 FRPC 文件配置隧道。");
+        QSettings st;
+        if(st.value(key+"provider").toString()==m_tunnelProvider->currentText()){
+            const auto path=st.value(key+"frpcConfig").toString();m_frpcConfig->setText(path);
+            const auto config=Frp::loadConfig(path);
+            if(config.valid())m_tunnelDetails->setText(QString("%1 · %2 → %3:%4").arg(config.name,config.type.toUpper(),config.localHost).arg(config.localPort));
+        }
+        return;
+    }
+    if(m_offline||!m_frpAccount.contains(provider)){m_tunnelStatus->setText(provider+(m_frpConnecting.contains(provider)?" · 正在验证账户…":" · 连接账户后读取远程隧道。"));return;}
+    m_tunnelStatus->setText("正在读取远程隧道…");m_tunnelRefresh->setEnabled(false);
+    frpRequest(provider,"getUserProxies",{},[this,serial,key,provider](QJsonObject response,const QString &error){
+        if(serial!=m_tunnelRequest)return;
+        m_tunnelRefresh->setEnabled(true);if(!error.isEmpty()){m_tunnelStatus->setText(error);return;}
+        QSettings st;
+        const QString saved=st.value(key+"provider").toString()==provider?st.value(key+"remoteId").toString():QString();int selected=0;
+        QString savedHint;
+        for(const auto &value:response.value("data").toObject().value("list").toArray()){
+            const auto item=value.toObject();if(item.isEmpty())continue;
+            const auto id=item.value("id").toVariant().toString();const bool online=item.value("online").toBool();const bool available=item.value("status").toBool(true)&&!online;
+            m_tunnelChoice->addItem(QString("%1 · %2 · %3%4").arg(item.value("proxyName").toString(),item.value("proxyType").toString().toUpper(),item.value("localPort").toVariant().toString(),online?" · 已被占用":available?"":" · 不可用"),QVariant::fromValue(item));
+            const int index=m_tunnelChoice->count()-1;
+            if(!available)if(auto *model=qobject_cast<QStandardItemModel *>(m_tunnelChoice->model()))model->item(index)->setEnabled(false);
+            if(!id.isEmpty()&&id==saved){
+                selected=index;m_tunnelDetails->setText(item.value("connectAddress").toString());
+                const auto localPort=item.value("localPort").toVariant().toInt();
+                const auto remotePort=item.value("remotePort").toVariant().toInt();
+                const auto host=item.value("localIp").toString("127.0.0.1").trimmed().toLower();
+                const auto type=item.value("proxyType").toString().toLower();
+                if(st.value(key+"localPort").toInt()!=localPort||st.value(key+"remotePort").toInt()!=remotePort||
+                   st.value(key+"localHost","127.0.0.1").toString()!=host||st.value(key+"type").toString()!=type){
+                    st.setValue(key+"enabled",false);st.remove(key+"frpcConfig");st.remove(key+"frpcFingerprint");
+                    selected=0;savedHint="原隧道在远端已变更，请重新选择并关联配置。";
+                }
+                m_frpcConfig->setText(st.value(key+"frpcConfig").toString());
+                m_tunnelImport->setEnabled(available&&selected>0);
+            }
+        }
+        m_tunnelChoice->addItem("创建新隧道","new");m_tunnelChoice->setEnabled(true);m_tunnelChoice->setCurrentIndex(selected);
+        m_tunnelStatus->setText(savedHint.isEmpty()?QString("%1 · %2 条远程隧道").arg(provider).arg(m_tunnelChoice->count()-2):savedHint);
+        refreshTunnelWarning();refreshFrpcControls();
+    });
+}
+
+void MainWindow::selectTunnel(){
+    const auto p=profile(m_selectedServerId);if(p.id.isEmpty())return;
+    const auto provider=m_tunnelProvider->currentText();
+    const auto choice=m_tunnelChoice->currentData();m_tunnelCreate->setVisible(choice.toString()=="new");
+    if(choice.toString()=="new"){
+        m_tunnelImport->setEnabled(false);
+        m_tunnelNode->clear();m_tunnelCreateButton->setEnabled(false);m_tunnelLocalPort->setValue(p.port);
+        m_tunnelAdvanced->setVisible(provider!="SakuraFRP");m_tunnelName->setMaxLength(provider=="OpenFRP"?22:32767);
+        const auto serial=m_tunnelRequest;frpRequest(provider,"getNodeList",{},[this,serial,provider](QJsonObject result,const QString &error){
+            if(serial!=m_tunnelRequest||m_tunnelChoice->currentData().toString()!="new")return;
+            if(!error.isEmpty()){m_tunnelStatus->setText(error);return;}
+            for(const auto &v:result.value("data").toObject().value("list").toArray()){
+                const auto n=v.toObject();const auto account=m_frpAccount.value(provider);
+                if(!frpNodeRules(provider,n,account).usable)continue;
+                m_tunnelNode->addItem(n.value("name").toString(),QVariant::fromValue(n));
+            }
+            if(!m_tunnelNode->count())m_tunnelStatus->setText("没有支持 TCP 且可创建的节点。");
+        });return;
+    }
+    const QJsonObject tunnel=choice.toJsonObject();if(tunnel.isEmpty()){restoreTunnelChoice();return;}
+    const int port=tunnel.value("localPort").toVariant().toInt();const auto type=tunnel.value("proxyType").toString().toLower();
+    const auto host=tunnel.value("localIp").toString("127.0.0.1").trimmed().toLower();
+    const auto id=tunnel.value("id").toVariant().toString();const QString key="tunnels/"+p.id+"/";QSettings st;
+    if(id.isEmpty()||!confirmTunnelTarget(type,port,host)){
+        restoreTunnelChoice();m_tunnelImport->setEnabled(!m_tunnelChoice->currentData().toJsonObject().isEmpty());return;
+    }
+    const auto remotePort=tunnel.value("remotePort").toVariant().toInt();
+    if(st.value(key+"provider").toString()!=provider||st.value(key+"remoteId").toString()!=id||
+       st.value(key+"localPort").toInt()!=port||st.value(key+"remotePort").toInt()!=remotePort||
+       st.value(key+"localHost","127.0.0.1").toString()!=host||st.value(key+"type").toString()!=type)st.remove(key+"frpcConfig");
+    st.setValue(key+"remoteId",id);st.setValue(key+"provider",provider);st.setValue(key+"host",tunnel.value("connectAddress").toString());
+    st.setValue(key+"remotePort",remotePort);st.setValue(key+"localPort",port);st.setValue(key+"localHost",host);st.setValue(key+"type",type);st.setValue(key+"enabled",true);
+    m_tunnelDetails->setText(QString("%1 → %2 %3").arg(tunnel.value("connectAddress").toString(),type.toUpper()).arg(port));
+    m_frpcConfig->setText(st.value(key+"frpcConfig").toString());m_tunnelImport->setEnabled(true);refreshTunnelWarning();refreshFrpcControls();
+}
+
+void MainWindow::createRemoteTunnel(){
+    const auto node=m_tunnelNode->currentData().toJsonObject();const auto p=profile(m_selectedServerId);const auto name=m_tunnelName->text().trimmed();
+    const auto provider=m_tunnelProvider->currentText();const auto account=m_frpAccount.value(provider);const bool sakura=provider=="SakuraFRP";
+    if(p.id.isEmpty()||!m_frpAccount.contains(provider)||!frpNodeRules(provider,node,account).usable)return;
+    if(name.isEmpty()||(provider=="OpenFRP"&&!QRegularExpression("^[A-Za-z0-9_.-]{3,22}$").match(name).hasMatch())){m_tunnelStatus->setText(provider=="OpenFRP"?"名称须为 3–22 位字母、数字、点、连字符或下划线。":"请填写隧道名称。");return;}
+    QJsonObject payload{{"name",name},{"type","tcp"}};
+    if(sakura){
+        payload["node"]=node.value("id");payload["local_ip"]="127.0.0.1";payload["local_port"]=m_tunnelLocalPort->value();
+        if(m_tunnelRemotePort->value())payload["remote"]=QString::number(m_tunnelRemotePort->value());
+    }else if(provider=="ChmlFrp"){
+        payload=QJsonObject{{"tunnelname",name},{"node",node.value("name")},{"porttype","tcp"},{"localip","127.0.0.1"},
+            {"localport",m_tunnelLocalPort->value()},{"remoteport",m_tunnelRemotePort->value()},
+            {"encryption",m_tunnelEncrypt->isChecked()},{"compression",m_tunnelCompress->isChecked()},{"extraparams",""}};
+    }else{
+        payload=QJsonObject{{"name",name},{"node_id",node.value("id")},{"type","tcp"},{"local_addr","127.0.0.1"},{"local_port",QString::number(m_tunnelLocalPort->value())},{"remote_port",m_tunnelRemotePort->value()},{"dataEncrypt",m_tunnelEncrypt->isChecked()},{"dataGzip",m_tunnelCompress->isChecked()},{"proxyProtocolVersion",false},{"forceHttps",false},{"autoTls","false"},{"domain_bind",""},{"custom",""}};
+    }
+    const int serial=m_tunnelRequest;m_tunnelCreateButton->setEnabled(false);
+    frpRequest(provider,"newProxy",payload,[this,serial](QJsonObject,const QString &error){if(serial!=m_tunnelRequest)return;if(!error.isEmpty()){m_tunnelCreateButton->setEnabled(true);m_tunnelStatus->setText(error);return;}refreshRemoteTunnels();message("隧道已创建，请在列表中选用。");});
 }
 
 QWidget *MainWindow::createPage() {
@@ -274,7 +779,13 @@ QWidget *MainWindow::createPage() {
     auto *versionRow=new QHBoxLayout;versionRow->addWidget(m_versions,1);versionRow->addWidget(m_refresh);versionRow->addWidget(m_snapshots);form->addWidget(label("游戏版本"),0,0);form->addLayout(versionRow,0,1,1,3);m_versionHint=label("从上游查询版本；本地核心请选择其实际支持的版本。",nullptr,true);m_versionHint->setObjectName("versionHint");form->addWidget(m_versionHint,1,1,1,3);
     m_name=new QLineEdit("服务器1");m_name->setMaxLength(80);m_name->setObjectName("serverName");form->addWidget(label("服务器名称"),2,0);form->addWidget(m_name,2,1,1,3);
     m_directory=new QLineEdit(QDir(m_manager.dataDirectory()).filePath("servers"));auto *dirButton=button("浏览",Ui::Symbol::Folder);auto *dirRow=new QHBoxLayout;dirRow->addWidget(m_directory,1);dirRow->addWidget(dirButton);form->addWidget(label("保存位置"),3,0);form->addLayout(dirRow,3,1,1,3);connect(dirButton,&QPushButton::clicked,this,[this]{if(!m_editId.isEmpty())return;const auto dir=QFileDialog::getExistingDirectory(this,"选择保存父目录",m_directory->text());if(!dir.isEmpty())m_directory->setText(dir);});
-    QSettings settings;m_java=new QLineEdit(settings.value("java/path","java").toString());m_java->setObjectName("javaPath");auto *javaButton=button("选择",Ui::Symbol::Folder);auto *scanJava=button("自动检测 Java",Ui::Symbol::Search);scanJava->setObjectName("detectJavaButton");auto *javaRow=new QHBoxLayout;javaRow->addWidget(m_java,1);javaRow->addWidget(javaButton);javaRow->addWidget(scanJava);form->addWidget(label("Java 环境"),4,0);form->addLayout(javaRow,4,1,1,3);connect(javaButton,&QPushButton::clicked,this,[this]{chooseJava(m_java);});connect(scanJava,&QPushButton::clicked,this,[this]{discoverJava(m_java);});
+    QSettings settings;
+    m_java=new QComboBox;m_java->setObjectName("javaPath");m_java->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);m_java->setMinimumContentsLength(12);populateJavaChoices(m_java,m_runtimes);setJavaChoice(m_java,settings.value("java/path").toString());
+    auto *javaButton=button("选择文件",Ui::Symbol::Folder);auto *scanJava=button("自动检测 Java",Ui::Symbol::Search);scanJava->setObjectName("detectJavaButton");
+    auto *javaLayout=new QVBoxLayout;auto *javaRow=new QHBoxLayout;javaRow->addWidget(m_java,1);javaRow->addWidget(javaButton);javaRow->addWidget(scanJava);javaLayout->addLayout(javaRow);
+    m_javaScanHint=label("",nullptr,true);m_javaScanHint->setObjectName("javaScanHint");javaLayout->addWidget(m_javaScanHint);
+    form->addWidget(label("Java 环境"),4,0);form->addLayout(javaLayout,4,1,1,3);
+    connect(javaButton,&QPushButton::clicked,this,[this]{chooseJava(m_java);});connect(scanJava,&QPushButton::clicked,this,&MainWindow::discoverJava);
     m_memory=new QSpinBox;m_memory->setRange(512,65536);m_memory->setSingleStep(256);m_memory->setValue(4096);m_memory->setSuffix(" MB");m_memory->setObjectName("memoryMb");form->addWidget(label("内存上限"),5,0);form->addWidget(m_memory,5,1);m_port=new QSpinBox;m_port->setRange(1,65535);m_port->setValue(25565);m_port->setObjectName("serverPort");form->addWidget(label("游戏端口"),5,2);form->addWidget(m_port,5,3);connect(m_port,&QSpinBox::valueChanged,this,[this]{checkPort();});m_portStatus=label("正在检测端口…");m_portStatus->setObjectName("portStatus");m_portStatus->setTextFormat(Qt::PlainText);form->addWidget(m_portStatus,6,2,1,2);
     m_players=new QSpinBox;m_players->setRange(1,1000);m_players->setValue(20);m_players->setObjectName("maxPlayers");form->addWidget(label("人数上限"),7,0);form->addWidget(m_players,7,1);m_motd=new QLineEdit("A Minecraft server · LetsPlayMC");m_motd->setMaxLength(120);m_motd->setObjectName("serverMotd");form->addWidget(label("MOTD"),7,2);form->addWidget(m_motd,7,3);
     m_viewDistance=new QSpinBox;m_viewDistance->setRange(2,32);m_viewDistance->setValue(8);m_viewDistance->setObjectName("viewDistance");m_simulationDistance=new QSpinBox;m_simulationDistance->setRange(2,32);m_simulationDistance->setValue(6);form->addWidget(label("视距"),8,0);form->addWidget(m_viewDistance,8,1);form->addWidget(label("模拟距离"),8,2);form->addWidget(m_simulationDistance,8,3);
@@ -320,10 +831,10 @@ void MainWindow::refreshVersions(){
     m_refresh->setEnabled(false);m_versionHint->setText(cached.isEmpty()?"正在查询上游版本…":"正在更新版本列表，当前显示已缓存的版本…");
     m_manager.fetchVersions(m_core,m_snapshots->isChecked());
 }
-ServerProfile MainWindow::formProfile()const{ServerProfile p=profile(m_editId);p.name=m_name->text().trimmed();p.gameVersion=m_versions->currentText().trimmed();p.core=m_core;p.directory=m_directory->text().trimmed();p.javaPath=m_java->text().trimmed();p.memoryMb=m_memory->value();p.port=m_port->value();p.maxPlayers=m_players->value();p.motd=m_motd->text();p.onlineMode=m_onlineMode->isChecked();p.viewDistance=m_viewDistance->value();p.simulationDistance=m_simulationDistance->value();p.iconPath=m_iconSource;return p;}
+ServerProfile MainWindow::formProfile()const{ServerProfile p=profile(m_editId);p.name=m_name->text().trimmed();p.gameVersion=m_versions->currentText().trimmed();p.core=m_core;p.directory=m_directory->text().trimmed();p.javaPath=selectedJava();p.javaAutomatic=m_java->currentData().toString().isEmpty();p.memoryMb=m_memory->value();p.port=m_port->value();p.maxPlayers=m_players->value();p.motd=m_motd->text();p.onlineMode=m_onlineMode->isChecked();p.viewDistance=m_viewDistance->value();p.simulationDistance=m_simulationDistance->value();p.iconPath=m_iconSource;return p;}
 void MainWindow::installServer(){
     if(m_importing){message("请等待模组 / 插件导入完成。",true);return;}
-    if(m_name->text().trimmed().isEmpty()||m_versions->currentText().trimmed().isEmpty()||m_java->text().trimmed().isEmpty()){message("请填写名称、游戏版本与 Java 环境。",true);return;}
+    if(m_name->text().trimmed().isEmpty()||m_versions->currentText().trimmed().isEmpty()){message("请填写名称、游戏版本与 Java 环境。",true);return;}
     if(!m_eula->isChecked()){message("请先阅读并勾选 Minecraft EULA 和运行核心授权。",true);return;}
     const auto status=PortInspector::check(quint16(m_port->value()));if(status.state!=PortStatus::Available){message(status.message,true);return;}
     const auto p=formProfile();if(m_core=="custom"){if(m_customJar->text().isEmpty()){message("请先上传自己的核心 JAR。",true);return;}m_manager.importServer(p,m_customJar->text(),true);}else m_manager.install(p,true);
@@ -341,7 +852,7 @@ QWidget *MainWindow::modsPage(){
     m_modFilter=new QComboBox;m_modFilter->addItems({"全部类型","仅客户端","仅服务端","通用模组","待确认","插件","无效文件"});toolbar->addWidget(m_modFilter);
     auto *clear=button("清空列表",Ui::Symbol::Close);toolbar->addWidget(clear);layout->addLayout(toolbar);
     m_modSummary=label("还没有添加模组。明确标注为服务端或通用的模组会默认勾选。",nullptr,true);layout->addWidget(m_modSummary);
-    m_modTable=new QTreeWidget;m_modTable->setObjectName("modTable");m_modTable->setColumnCount(5);m_modTable->setHeaderLabels({"模组 / 文件","运行端","加载器","版本","判断依据"});m_modTable->setRootIsDecorated(false);m_modTable->setAlternatingRowColors(false);m_modTable->setUniformRowHeights(true);m_modTable->setMinimumHeight(245);m_modTable->setSelectionMode(QAbstractItemView::ExtendedSelection);m_modTable->setWordWrap(false);m_modTable->header()->setSectionResizeMode(0,QHeaderView::ResizeToContents);m_modTable->header()->setSectionResizeMode(4,QHeaderView::Stretch);m_modTable->setColumnWidth(1,95);m_modTable->setColumnWidth(2,90);m_modTable->setColumnWidth(3,90);layout->addWidget(m_modTable,1);
+    m_modTable=new QTreeWidget;m_modTable->setObjectName("modTable");m_modTable->setColumnCount(5);m_modTable->setHeaderLabels({"名称","类型","版本号","文件名","简介"});m_modTable->setRootIsDecorated(false);m_modTable->setAlternatingRowColors(false);m_modTable->setUniformRowHeights(true);m_modTable->setMinimumHeight(245);m_modTable->setSelectionMode(QAbstractItemView::ExtendedSelection);m_modTable->setWordWrap(false);m_modTable->header()->setSectionResizeMode(0,QHeaderView::ResizeToContents);m_modTable->header()->setSectionResizeMode(4,QHeaderView::Stretch);m_modTable->setColumnWidth(1,120);m_modTable->setColumnWidth(2,100);m_modTable->setColumnWidth(3,190);layout->addWidget(m_modTable,1);
     connect(m_searchMods,&QLineEdit::textChanged,this,&MainWindow::renderMods);connect(m_modFilter,&QComboBox::currentIndexChanged,this,&MainWindow::renderMods);
     connect(clear,&QPushButton::clicked,this,[this]{if(m_scanning||m_importing)return;m_mods.clear();renderMods();});
     connect(m_modTable,&QTreeWidget::itemChanged,this,[this](QTreeWidgetItem *item,int column){if(column==0){const int i=item->data(0,Qt::UserRole).toInt();if(i>=0&&i<m_mods.size())m_mods[i].selected=item->checkState(0)==Qt::Checked;}});
@@ -355,18 +866,48 @@ void MainWindow::scanMods(const QStringList &files){
     jars.removeDuplicates();if(jars.isEmpty()){message("没有找到可读取的 JAR 文件。",true);return;}
     if(jars.size()>1000){message("一次最多分析 1000 个文件，请分批添加。",true);return;}
     m_scanning=true;m_modAdd->setEnabled(false);m_modImport->setEnabled(false);m_modSummary->setText(QString("正在本地分析 %1 个文件…").arg(jars.size()));
-    auto *watcher=new QFutureWatcher<QList<ModInfo>>(this);
-    connect(watcher,&QFutureWatcher<QList<ModInfo>>::finished,this,[this,watcher]{const auto results=watcher->result();for(const auto &mod:results){auto it=std::find_if(m_mods.begin(),m_mods.end(),[&](const ModInfo &m){return m.path==mod.path;});if(it==m_mods.end())m_mods<<mod;else *it=mod;}watcher->deleteLater();m_scanning=false;m_modAdd->setEnabled(true);m_modImport->setEnabled(true);renderMods();message(QString("分析完成：%1 个文件，未上传任何模组内容。").arg(results.size()));});
-    watcher->setFuture(QtConcurrent::run([jars]{return ModScanner::scanFiles(jars);}));
+    struct ScanResult { QList<ModInfo> mods; QHash<QString,QString> hashes; };
+    auto *watcher=new QFutureWatcher<ScanResult>(this);
+    connect(watcher,&QFutureWatcher<ScanResult>::finished,this,[this,watcher]{
+        auto result=watcher->result();watcher->deleteLater();
+        if(!result.hashes.isEmpty())m_modSummary->setText("正在按文件摘要查找 Modrinth 发布信息…");
+        m_marketplace.resolveModSides(result.hashes,[this,results=std::move(result.mods)](const QHash<QString,ModSide> &sides) mutable {
+            QStringList pending;
+            for(auto &mod:results){
+                const auto known=sides.value(mod.path,ModSide::Unknown);
+                if(known!=ModSide::Unknown){mod.side=known;mod.reason="Modrinth 匹配此文件的发布记录："+ModScanner::sideName(known);mod.selected=known!=ModSide::Client&&!mod.loader.isEmpty();}
+                if(mod.side==ModSide::Unknown)pending<<mod.fileName;
+                auto it=std::find_if(m_mods.begin(),m_mods.end(),[&](const ModInfo &m){return m.path==mod.path;});
+                if(it==m_mods.end())m_mods<<mod;else *it=mod;
+            }
+            m_scanning=false;m_modAdd->setEnabled(true);m_modImport->setEnabled(true);renderMods();
+            message(QString("分析完成：%1 个文件，%2 个待确认。").arg(results.size()).arg(pending.size()));
+            if(!pending.isEmpty()&&!m_offline){
+                QMessageBox box(QMessageBox::Information,"待确认的 Mod",QString("有 %1 个文件的运行端仍需确认。它们不会被默认勾选。").arg(pending.size()),QMessageBox::Ok,this);
+                box.setDetailedText(pending.join('\n'));box.exec();
+            }
+        });
+    });
+    watcher->setFuture(QtConcurrent::run([jars,online=!m_offline]{
+        ScanResult result;result.mods=ModScanner::scanFiles(jars);
+        if(online)for(const auto &mod:result.mods){
+            if(mod.side!=ModSide::Unknown||mod.reason.contains("嵌套")||mod.reason.contains("冲突"))continue;
+            QFile file(mod.path);QCryptographicHash hash(QCryptographicHash::Sha512);
+            if(file.open(QIODevice::ReadOnly)&&file.size()<=512LL*1024*1024&&hash.addData(&file))result.hashes.insert(mod.path,QString::fromLatin1(hash.result().toHex()));
+        }
+        return result;
+    }));
 }
 
 void MainWindow::renderMods(){
     QSignalBlocker block(m_modTable);m_modTable->clear();int client=0,server=0,universal=0,unknown=0,invalid=0,plugin=0,visible=0;
     for(int i=0;i<m_mods.size();++i){const auto &m=m_mods[i];int type=0;switch(m.side){case ModSide::Client:++client;type=1;break;case ModSide::Server:++server;type=2;break;case ModSide::Universal:++universal;type=3;break;case ModSide::Unknown:++unknown;type=4;break;case ModSide::Plugin:++plugin;type=5;break;case ModSide::Invalid:++invalid;type=6;break;}
         if(m_modFilter->currentIndex()>0&&type!=m_modFilter->currentIndex())continue;if(m_detailSection=="mods"&&m.side==ModSide::Plugin)continue;if(m_detailSection=="plugins"&&m.side!=ModSide::Plugin)continue;
-        const auto query=m_searchMods->text().trimmed();if(!query.isEmpty()&&!(m.name+" "+m.fileName+" "+m.id).contains(query,Qt::CaseInsensitive))continue;
-        auto *item=new QTreeWidgetItem(m_modTable,{m.name.isEmpty()?m.fileName:m.name,ModScanner::sideName(m.side),m.loader,m.version,m.reason});item->setData(0,Qt::UserRole,i);item->setFlags(item->flags()|Qt::ItemIsUserCheckable);if(m.side==ModSide::Invalid)item->setFlags(item->flags()&~Qt::ItemIsUserCheckable);else item->setCheckState(0,m.selected?Qt::Checked:Qt::Unchecked);
-        item->setToolTip(0,m.fileName+"\n"+m.id+"\n"+m.path);item->setToolTip(4,m.reason+"\n前置依赖："+m.dependencies.join(", "));
+        const auto query=m_searchMods->text().trimmed();if(!query.isEmpty()&&!(m.name+" "+m.fileName+" "+m.id+" "+m.description).contains(query,Qt::CaseInsensitive))continue;
+        if(!m_offline&&!m.id.isEmpty()&&!m_localTranslatedNames.contains(m.id.toLower()))m_marketplace.resolveMcmodName(m.id);
+        const auto displayName=m_localTranslatedNames.value(m.id.toLower(),m.name.isEmpty()?m.fileName:m.name);const auto typeName=ModScanner::sideName(m.side)+(m.loader.isEmpty()?QString():" · "+m.loader);
+        auto *item=new QTreeWidgetItem(m_modTable,{displayName,typeName,m.version,m.fileName,m.description.left(160)});item->setData(0,Qt::UserRole,i);item->setFlags(item->flags()|Qt::ItemIsUserCheckable);if(m.side==ModSide::Invalid)item->setFlags(item->flags()&~Qt::ItemIsUserCheckable);else item->setCheckState(0,m.selected?Qt::Checked:Qt::Unchecked);
+        item->setToolTip(0,m.name+"\n"+m.id+"\n"+m.path);item->setToolTip(1,m.reason+"\nAPI："+m.pluginApi+" "+m.apiVersion);item->setToolTip(3,m.fileName);item->setToolTip(4,m.description+"\n\n判断说明："+m.reason+"\n前置依赖："+m.dependencies.join(", "));
         item->setForeground(1,QColor(m.side==ModSide::Client?"#d98967":m.side==ModSide::Server||m.side==ModSide::Universal?"#4ba58e":m.side==ModSide::Invalid?"#da6d7c":"#8198b7"));item->setSizeHint(0,QSize(180,43));++visible;
     }
     m_modSummary->setText(QString("共 %1 个 · 服务端 %2 · 通用 %3 · 客户端 %4 · 待确认 %5 · 插件 %6 · 无效 %7    /    当前显示 %8").arg(m_mods.size()).arg(server).arg(universal).arg(client).arg(unknown).arg(plugin).arg(invalid).arg(visible));
@@ -410,6 +951,100 @@ void MainWindow::importMods(){
     });
     watcher->setFuture(QtConcurrent::run([paths,p]{const auto mods=ModScanner::scanFiles(paths);QStringList available;for(const auto &file:QDir(p.directory+"/plugins").entryInfoList({"*.jar"},QDir::Files|QDir::NoSymLinks)){const auto plugin=JarInspection::plugin(file.absoluteFilePath());if(plugin.error.isEmpty())available<<plugin.name;}return CheckResult{mods,available};}));
 }
+
+
+QWidget *MainWindow::downloadPage(){
+    auto *page=new QWidget;auto *layout=pageLayout(page);heading(layout,"下载资源","搜索 Modrinth 与 CurseForge 资源，按 Minecraft 版本 / 服务端加载器筛选，并可直接安装到所选服务器。没有选择服务器时会保存到下载目录。");
+    auto *toolbar=Ui::card();auto *form=cardLayout(toolbar);
+    auto *searchTitle=label("搜索 Mod","section");searchTitle->setObjectName("marketSearchTitle");form->addWidget(searchTitle);
+    auto *filters=new QGridLayout;filters->setHorizontalSpacing(12);filters->setVerticalSpacing(8);filters->setColumnStretch(1,5);filters->setColumnStretch(3,2);
+    auto addFilter=[filters](int row,int col,const QString &caption,QWidget *field){auto *name=label(caption);name->setBuddy(field);filters->addWidget(name,row,col);filters->addWidget(field,row,col+1);};
+    m_marketQuery=new QLineEdit;m_marketQuery->setObjectName("marketSearchQuery");m_marketQuery->setPlaceholderText("资源名称或关键词");m_marketQuery->setClearButtonEnabled(true);addFilter(0,0,"名称",m_marketQuery);
+    m_marketSource=new QComboBox;m_marketSource->setObjectName("marketSource");m_marketSource->addItems({"全部","Modrinth","CurseForge"});addFilter(0,2,"来源",m_marketSource);
+    m_marketCategory=new QComboBox;m_marketCategory->setObjectName("marketCategory");addFilter(1,2,"类型",m_marketCategory);
+    m_marketSort=new QComboBox;m_marketSort->setObjectName("marketSort");m_marketSort->addItem("相关度","relevance");m_marketSort->addItem("下载量","downloads");m_marketSort->addItem("最近上传","newest");m_marketSort->addItem("最近更新","updated");addFilter(2,2,"排序",m_marketSort);
+    auto *versionFields=new QWidget;auto *versions=new QGridLayout(versionFields);versions->setContentsMargins(0,0,0,0);versions->setSpacing(8);versions->setColumnStretch(0,1);versions->setColumnStretch(1,1);versions->setColumnMinimumWidth(0,105);versions->setColumnMinimumWidth(1,105);
+    m_marketVersion=new QComboBox;m_marketVersion->setObjectName("marketVersion");m_marketVersion->setEditable(true);m_marketVersion->setInsertPolicy(QComboBox::NoInsert);m_marketVersion->addItem("全部版本");m_marketVersion->addItems({"1.21.11","1.21.10","1.21.9","1.21.8","1.21.7","1.21.6","1.21.5","1.21.4","1.21.1","1.20.6","1.20.4","1.20.1","1.19.4","1.18.2","1.16.5"});m_marketVersion->setToolTip("可从列表选择或输入 Minecraft 版本");m_marketVersion->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);versions->addWidget(m_marketVersion,0,0);
+    m_marketServer=new QComboBox;m_marketServer->setObjectName("marketServer");m_marketServer->setAccessibleName("服务器");m_marketServer->setToolTip("选择服务器后使用其 Minecraft 版本");m_marketServer->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);m_marketServer->addItem("不选择服务器",QString());versions->addWidget(m_marketServer,0,1);
+    addFilter(1,0,"版本",versionFields);m_marketVersion->setAccessibleName("Minecraft 版本");
+    m_marketLoader=new QComboBox;m_marketLoader->setObjectName("marketLoader");m_marketLoader->addItems({"全部加载器","Fabric","Forge","NeoForge","Quilt"});auto *loaderCaption=label("加载器");loaderCaption->setObjectName("marketLoaderCaption");filters->addWidget(loaderCaption,2,0);filters->addWidget(m_marketLoader,2,1);form->addLayout(filters);
+    auto *actions=new QHBoxLayout;auto *search=button("搜索",Ui::Symbol::Search,true);search->setObjectName("marketSearchButton");auto *reset=button("重置条件",Ui::Symbol::Refresh);reset->setObjectName("marketResetFilters");search->setMinimumWidth(120);reset->setMinimumWidth(120);actions->addWidget(search);actions->addWidget(reset);actions->addStretch();form->addLayout(actions);
+    connect(reset,&QPushButton::clicked,this,[this]{m_marketQuery->clear();m_marketServer->setCurrentIndex(0);m_marketVersion->setCurrentIndex(0);m_marketCategory->setCurrentIndex(0);m_marketSort->setCurrentIndex(0);m_marketLoader->setCurrentIndex(0);m_marketSource->setCurrentText("Modrinth");m_marketPage=0;});
+    updateMarketplaceSources();
+    layout->addWidget(toolbar);
+    auto *statusRow=new QHBoxLayout;m_marketStatus=label("选择来源、类型与版本后搜索。选择服务器时会锁定其 Minecraft 版本。",nullptr,true);m_marketStatus->setObjectName("marketStatus");statusRow->addWidget(m_marketStatus,1);m_marketPrev=button("上一页",Ui::Symbol::Back);m_marketPrev->setObjectName("marketPreviousPage");m_marketPrev->setEnabled(false);statusRow->addWidget(m_marketPrev);m_marketNext=button("下一页",Ui::Symbol::Arrow);m_marketNext->setObjectName("marketNextPage");statusRow->addWidget(m_marketNext);m_marketProgress=new QProgressBar;m_marketProgress->setObjectName("marketProgress");m_marketProgress->setRange(0,100);m_marketProgress->setMaximumWidth(170);m_marketProgress->hide();statusRow->addWidget(m_marketProgress);m_marketDownload=button("下载并安装",Ui::Symbol::Download,true);m_marketDownload->setObjectName("marketDownloadButton");m_marketDownload->setEnabled(false);statusRow->addWidget(m_marketDownload);layout->addLayout(statusRow);
+    m_marketResults=new QTreeWidget;m_marketResults->setObjectName("marketResults");m_marketResults->setColumnCount(6);m_marketResults->setHeaderLabels({"资源名称","版本 / 支持版本","简介","下载量","最近上传","来源"});m_marketResults->setRootIsDecorated(false);m_marketResults->setAlternatingRowColors(false);m_marketResults->setSelectionMode(QAbstractItemView::SingleSelection);m_marketResults->setUniformRowHeights(true);m_marketResults->header()->setSectionResizeMode(0,QHeaderView::ResizeToContents);m_marketResults->header()->setSectionResizeMode(2,QHeaderView::Stretch);m_marketResults->setColumnWidth(1,150);m_marketResults->setColumnWidth(3,100);m_marketResults->setColumnWidth(4,145);m_marketResults->setColumnWidth(5,100);layout->addWidget(m_marketResults,1);
+    auto categories=[this]{m_marketCategory->clear();m_marketCategory->addItem("全部类型",QString());if(m_downloadType=="mod")for(const auto &p:QList<QPair<QString,QString>>{{"冒险","adventure"},{"装饰","decoration"},{"工具","utility"},{"技术","technology"},{"魔法","magic"},{"世界生成","worldgen"},{"前置库","library"},{"优化","optimization"},{"存储","storage"},{"食物","food"}})m_marketCategory->addItem(p.first,p.second);else for(const auto &p:QList<QPair<QString,QString>>{{"管理工具","admin-tools"},{"经济","economy"},{"游戏机制","game-mechanics"},{"小游戏","minigame"},{"保护","protection"}})m_marketCategory->addItem(p.first,p.second);};categories();
+    connect(search,&QPushButton::clicked,this,[this]{m_marketPage=0;searchMarketplace();});connect(m_marketQuery,&QLineEdit::returnPressed,this,[this]{m_marketPage=0;searchMarketplace();});connect(m_marketSort,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{m_marketPage=0;});connect(m_marketCategory,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{m_marketPage=0;});connect(m_marketPrev,&QPushButton::clicked,this,[this]{if(m_marketPage>0){--m_marketPage;searchMarketplace();}});connect(m_marketNext,&QPushButton::clicked,this,[this]{++m_marketPage;searchMarketplace();});connect(m_marketServer,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{updateDownloadTarget();});connect(m_marketSource,&QComboBox::currentTextChanged,this,[this]{m_marketPage=0;});connect(m_marketDownload,&QPushButton::clicked,this,&MainWindow::downloadMarketplaceItem);connect(m_marketResults,&QTreeWidget::itemSelectionChanged,this,[this]{m_marketDownload->setEnabled(!m_marketBusy&&m_marketResults->currentItem()!=nullptr);});connect(m_marketResults,&QTreeWidget::itemDoubleClicked,this,[this]{downloadMarketplaceItem();});
+    m_marketIcons=new QNetworkAccessManager(this);
+    connect(&m_marketplace,&Marketplace::searchFinished,this,[this](const QVector<MarketplaceItem> &items,const QString &msg){m_downloadItems=items;m_marketResults->clear();m_marketPrev->setEnabled(m_marketPage>0);m_marketNext->setEnabled(items.size()>=50);for(int i=0;i<items.size();++i){const auto &resource=items[i];const auto server=m_marketServer->currentData().toString().isEmpty()?QString("全部版本"):(m_marketVersion->currentText());const QString versions=resource.gameVersions.mid(0,4).join(", ");const QString version=resource.latestVersion.isEmpty()?(versions.isEmpty()?server:versions):resource.latestVersion;const auto uploaded=QDateTime::fromString(resource.modified,Qt::ISODate).toLocalTime();auto *entry=new QTreeWidgetItem(m_marketResults,{resource.title,version,resource.description.left(180),QLocale().toString(resource.downloads),uploaded.isValid()?uploaded.toString("yyyy-MM-dd HH:mm"):resource.modified,resource.source});entry->setData(0,Qt::UserRole,i);entry->setData(0,Qt::UserRole+1,resource.slug.isEmpty()?resource.title:resource.slug);entry->setToolTip(0,resource.title+"\n"+resource.slug);entry->setToolTip(2,resource.description);entry->setSizeHint(0,QSize(0,48));if(!resource.iconUrl.isEmpty()&&i<30){const QString projectId=resource.id;QNetworkRequest iconRequest(QUrl(resource.iconUrl));iconRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);auto *iconReply=m_marketIcons->get(iconRequest);connect(iconReply,&QNetworkReply::finished,this,[this,iconReply,i,projectId]{const auto image=QPixmap::fromImage(QImage::fromData(iconReply->readAll()));if(image.isNull()==false&&i<m_marketResults->topLevelItemCount()&&i<m_downloadItems.size()&&m_downloadItems[i].id==projectId)m_marketResults->topLevelItem(i)->setIcon(0,QIcon(image.scaled(32,32,Qt::KeepAspectRatio,Qt::SmoothTransformation)));iconReply->deleteLater();});}m_marketplace.resolveMcmodName(resource.slug.isEmpty()?resource.title:resource.slug);}m_marketStatus->setText((items.isEmpty()?"没有找到资源。":QString("找到 %1 个资源，选择一项查看并下载。 ").arg(items.size()))+msg);m_marketProgress->hide();});
+    connect(&m_marketplace,&Marketplace::translatedName,this,[this](const QString &key,const QString &name){if(name.isEmpty())return;for(int i=0;i<m_marketResults->topLevelItemCount();++i){auto *item=m_marketResults->topLevelItem(i);if(item->data(0,Qt::UserRole+1).toString().compare(key,Qt::CaseInsensitive)==0)item->setText(0,name+"  ·  "+m_downloadItems.value(item->data(0,Qt::UserRole).toInt()).title);}for(auto &mod:m_mods)if(mod.id.compare(key,Qt::CaseInsensitive)==0){m_localTranslatedNames.insert(mod.id.toLower(),name);renderMods();break;}});
+    connect(&m_marketplace,&Marketplace::filesReady,this,[this](const MarketplaceItem &item,const QVector<MarketplaceFile> &files,const QString &error){m_marketProgress->hide();auto reset=qScopeGuard([this]{setMarketplaceBusy(false);});if(!error.isEmpty()){m_marketStatus->setText(error);return;}if(files.isEmpty()){m_marketStatus->setText("没有可下载的兼容文件。");return;}QDialog dialog(this);dialog.setObjectName("marketplaceFilesDialog");dialog.setWindowTitle(m_marketJobServer.isEmpty()?QStringLiteral("选择资源版本 · 下载目录"):QStringLiteral("选择资源版本 · %1").arg(profile(m_marketJobServer).name));dialog.resize(720,420);auto *layout=new QVBoxLayout(&dialog);layout->addWidget(label(item.title+" · "+QString::number(files.size())+" 个兼容文件","section"));auto *table=new QTreeWidget;table->setObjectName("marketplaceFiles");table->setColumnCount(4);table->setHeaderLabels({"版本","文件名","最近上传","下载量"});table->setRootIsDecorated(false);table->setSelectionMode(QAbstractItemView::SingleSelection);table->header()->setSectionResizeMode(1,QHeaderView::Stretch);for(int i=0;i<files.size();++i){const auto &file=files[i];const auto date=QDateTime::fromString(file.modified,Qt::ISODate).toLocalTime();auto *row=new QTreeWidgetItem(table,{file.version,file.name,date.isValid()?date.toString("yyyy-MM-dd HH:mm"):file.modified,QLocale().toString(file.downloads)});row->setData(0,Qt::UserRole,i);row->setToolTip(1,file.name);}layout->addWidget(table,1);auto *actions=new QHBoxLayout;actions->addStretch();auto *cancel=button("取消",Ui::Symbol::Close);auto *choose=button("下载所选版本",Ui::Symbol::Download,true);choose->setObjectName("chooseMarketplaceFile");actions->addWidget(cancel);actions->addWidget(choose);layout->addLayout(actions);connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);connect(choose,&QPushButton::clicked,&dialog,&QDialog::accept);connect(table,&QTreeWidget::itemDoubleClicked,&dialog,&QDialog::accept);if(!files.isEmpty())table->setCurrentItem(table->topLevelItem(0));if(dialog.exec()!=QDialog::Accepted)return;const auto *selected=table->currentItem();if(!selected)return;const int index=selected->data(0,Qt::UserRole).toInt();if(index>=0&&index<files.size())if(installMarketplaceFile(files[index]))reset.dismiss();});
+    connect(&m_marketplace,&Marketplace::downloadProgress,this,[this](qint64 got,qint64 total){if(total>0){m_marketProgress->setRange(0,100);m_marketProgress->setValue(int(got*100/total));}else m_marketProgress->setRange(0,0);});connect(&m_marketplace,&Marketplace::downloadFinished,this,[this](const QString &path,const QString &error){setMarketplaceBusy(false);m_marketProgress->hide();if(!error.isEmpty()){m_marketStatus->setText(error);return;}m_marketStatus->setText("下载完成："+path);if(!m_marketJobServer.isEmpty()){QMessageBox::information(this,"安装完成",QString("资源已保存到服务器的 %1 目录：\n%2").arg(m_marketJobType=="plugin"?"plugins":"mods",path));}});
+    return scrollPage(page);
+}
+void MainWindow::setMarketplaceBusy(bool busy){
+    m_marketBusy=busy;
+    m_marketDownload->setEnabled(!busy&&m_marketResults->currentItem());
+}
+bool MainWindow::installMarketplaceFile(const MarketplaceFile &file){
+    QString destination;
+    const auto subdir=m_marketJobType=="plugin"?QStringLiteral("plugins"):QStringLiteral("mods");
+    if(!m_marketJobServer.isEmpty()){
+        const auto p=profile(m_marketJobServer);
+        if(!p.installed||m_manager.isRunning(p.id)||p.gameVersion!=m_marketJobVersion){
+            m_marketStatus->setText("目标服务器已变更、未安装或正在运行，请重新选择版本。");return false;
+        }
+        destination=QDir(p.directory).filePath(subdir);
+    }else{
+        const auto downloads=QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if(downloads.isEmpty()){m_marketStatus->setText("无法找到下载目录。");return false;}
+        destination=QDir(downloads).filePath("LetsPlayMC/"+subdir);
+    }
+    const QString name=QFileInfo(file.name).fileName();
+    if(name.isEmpty()||name=="."||name==".."||QFileInfo(destination).isSymLink()||!QDir().mkpath(destination)){
+        m_marketStatus->setText("下载文件名或目标目录无效。");return false;
+    }
+    QString path=QDir(destination).filePath(name);
+    if(QFileInfo::exists(path)||QFileInfo(path).isSymLink()){
+        const QFileInfo info(path);
+        path=QDir(destination).filePath(info.completeBaseName()+"-"+QUuid::createUuid().toString(QUuid::WithoutBraces)+"."+info.suffix());
+    }
+    m_marketStatus->setText("正在下载 "+file.version+" …");m_marketProgress->setRange(0,100);m_marketProgress->show();
+    m_marketplace.download(file.url,path);return true;
+}
+
+void MainWindow::setDownloadType(const QString &type){
+    m_downloadType=type;
+    const bool plugin=type=="plugin";
+    if(auto *title=findChild<QLabel *>("marketSearchTitle"))title->setText(plugin?"搜索插件":"搜索 Mod");
+    if(m_marketCategory){
+        m_marketCategory->clear();m_marketCategory->addItem("全部类型",QString());
+        const QList<QPair<QString,QString>> mods{{"冒险","adventure"},{"装饰","decoration"},{"工具","utility"},{"技术","technology"},{"魔法","magic"},{"世界生成","worldgen"},{"前置库","library"},{"优化","optimization"},{"存储","storage"},{"食物","food"}};
+        const QList<QPair<QString,QString>> plugins{{"管理工具","admin-tools"},{"经济","economy"},{"游戏机制","game-mechanics"},{"小游戏","minigame"},{"保护","protection"}};
+        for(const auto &c:(plugin?plugins:mods))m_marketCategory->addItem(c.first,c.second);
+    }
+    if(m_marketLoader)m_marketLoader->setVisible(!plugin);
+    if(auto *caption=findChild<QLabel *>("marketLoaderCaption"))caption->setVisible(!plugin);
+    if(m_marketResults)m_marketResults->clear();
+    m_downloadItems.clear();
+    if(m_marketQuery)m_marketQuery->setPlaceholderText(plugin?"搜索插件名称或关键词":"搜索 MOD 名称或关键词");
+    updateDownloadTarget();
+}
+void MainWindow::updateDownloadTarget(){
+    if(!m_marketVersion||!m_marketServer)return;
+    const auto p=profile(m_marketServer->currentData().toString());
+    if(!p.id.isEmpty()){
+        if(m_marketVersion->isEnabled()){m_manualMarketVersion=m_marketVersion->currentText();m_manualMarketLoader=m_marketLoader->currentIndex();}
+        m_marketVersion->setCurrentText(p.gameVersion);m_marketVersion->setEnabled(false);
+        m_marketLoader->setCurrentText(p.core=="fabric"?"Fabric":p.core=="forge"?"Forge":p.core=="neoforge"?"NeoForge":"全部加载器");m_marketLoader->setEnabled(false);
+    }else{
+        if(!m_marketVersion->isEnabled()){m_marketVersion->setCurrentText(m_manualMarketVersion);m_marketLoader->setCurrentIndex(m_manualMarketLoader);}
+        m_marketVersion->setEnabled(true);m_marketLoader->setEnabled(m_downloadType=="mod");
+    }
+}
+void MainWindow::searchMarketplace(){if(m_marketBusy)return;if(m_offline){m_marketStatus->setText("离线模式下不能搜索在线资源。");return;}const QString serverId=m_marketServer->currentData().toString();if(!serverId.isEmpty()){const auto p=profile(serverId);m_marketVersion->setCurrentText(p.gameVersion);}QStringList loaders;if(m_downloadType=="mod"){const QString loader=m_marketLoader->currentText();if(loader!="全部加载器")loaders<<loader.toLower();else if(!serverId.isEmpty()){const auto p=profile(serverId);if(p.core=="fabric"||p.core=="forge"||p.core=="neoforge")loaders<<p.core;}}const QString game=m_marketVersion->currentText()=="全部版本"?QString():m_marketVersion->currentText().trimmed();m_marketStatus->setText("正在查询资源目录…");m_marketProgress->setRange(0,0);m_marketProgress->show();m_marketPrev->setEnabled(m_marketPage>0);m_marketNext->setEnabled(false);m_marketplace.search(m_marketSource->currentText(),m_downloadType,m_marketQuery->text().trimmed(),game,m_marketCategory->currentData().toString(),loaders,m_curseForgeKey->text().trimmed(),m_marketSort->currentData().toString(),m_marketPage*50);}
+void MainWindow::downloadMarketplaceItem(){if(m_offline||m_marketBusy)return;auto *row=m_marketResults?m_marketResults->currentItem():nullptr;if(!row)return;const int index=row->data(0,Qt::UserRole).toInt();if(index<0||index>=m_downloadItems.size())return;const auto item=m_downloadItems[index];const QString serverId=m_marketServer->currentData().toString();if(!serverId.isEmpty()&&m_manager.isRunning(serverId)){m_marketStatus->setText("请先停止目标服务器，再安装资源。");return;}if(!serverId.isEmpty()){const auto p=profile(serverId);const bool supported=m_downloadType=="plugin"?(p.pluginApi.contains("bukkit",Qt::CaseInsensitive)||p.pluginApi.contains("spigot",Qt::CaseInsensitive)||p.pluginApi.contains("paper",Qt::CaseInsensitive)):(p.core=="fabric"||p.core=="forge"||p.core=="neoforge"||p.modLoader.contains("fabric",Qt::CaseInsensitive)||p.modLoader.contains("forge",Qt::CaseInsensitive));if(!supported&&!confirmCompatibility(item.title,m_downloadType=="plugin"?"当前服务端未检测到 Bukkit / Spigot / Paper 插件接口。":"当前服务端未检测到 Fabric / Forge / NeoForge 模组加载器。",m_downloadType=="plugin"))return;}QStringList loaders;if(m_downloadType=="mod"){const QString loader=m_marketLoader->currentText();if(loader!="全部加载器")loaders<<loader.toLower();else if(!serverId.isEmpty()){const auto p=profile(serverId);if(p.core=="fabric"||p.core=="forge"||p.core=="neoforge")loaders<<p.core;}}m_marketJobServer=serverId;m_marketJobVersion=m_marketVersion->currentText();m_marketJobType=m_downloadType;setMarketplaceBusy(true);m_marketStatus->setText("正在查询与当前版本兼容的文件…");m_marketProgress->setRange(0,0);m_marketProgress->show();m_marketplace.prepareDownload(item,m_marketVersion->currentText()=="全部版本"?QString():m_marketVersion->currentText(),loaders,m_curseForgeKey->text().trimmed());}
 
 QWidget *MainWindow::consolePage(){
     auto *page=new QWidget;auto *layout=pageLayout(page);heading(layout,"服务端控制台","真实状态查询、在线玩家与实时服务端日志。");
@@ -481,35 +1116,80 @@ void MainWindow::appendFrpcLog(const QString &raw){
     const auto lines=text.split(QRegularExpression("\\r?\\n"),Qt::SkipEmptyParts);auto &logs=m_frpcLogs[m_frpcServerId];for(const auto &line:lines){logs.append(line);if(logs.size()>3000)logs.removeFirst();if(selectedConsoleId()==m_frpcServerId&&m_frpcConsole)m_frpcConsole->appendPlainText(line);}
 }
 void MainWindow::refreshFrpcControls(){
-    if(!m_frpcToggle||!m_consoleTarget)return;const QString id=selectedConsoleId();QSettings st;const QString key="tunnels/"+id+"/";const QString config=st.value(key+"frpcConfig").toString();QString embedded=QDir(QCoreApplication::applicationDirPath()).filePath("frpc");
-#ifdef Q_OS_WIN
-    embedded+=".exe";
-#endif
+    if(!m_frpcToggle||!m_consoleTarget)return;const QString id=selectedConsoleId();QSettings st;const QString key="tunnels/"+id+"/";const QString config=st.value(key+"frpcConfig").toString();const auto embedded=bundledFrpcPath();
     const bool mapped=st.value(key+"enabled",false).toBool()&&!st.value(key+"host").toString().trimmed().isEmpty()&&QFileInfo(embedded).isFile()&&!config.isEmpty()&&QFileInfo(config).isFile();const bool running=m_frpcProcess&&m_frpcProcess->state()!=QProcess::NotRunning&&m_frpcServerId==id;const bool busy=m_frpcProcess&&m_frpcProcess->state()!=QProcess::NotRunning&&!running;
     m_frpcToggle->setText(running?"关闭隧道":"开启隧道");m_frpcToggle->setEnabled(running||(mapped&&!busy));m_frpcToggle->setToolTip(!mapped?"请先在隧道页面保存并启用有效映射。":busy?"另一个服务器的 FRPC 隧道正在运行。":"启动或关闭当前服务器的 FRPC 隧道。");
 }
 void MainWindow::toggleFrpc(){
-    if(!m_frpcProcess)return;const QString id=selectedConsoleId();if(m_frpcProcess->state()!=QProcess::NotRunning){if(m_frpcServerId!=id){message("当前 FRPC 正在为另一台服务器运行，请先切换到该服务器关闭隧道。",true);return;}appendFrpcLog("[LetsPlayMC] 正在关闭 FRPC…");m_frpcProcess->terminate();QTimer::singleShot(2500,m_frpcProcess,[this]{if(m_frpcProcess&&m_frpcProcess->state()!=QProcess::NotRunning){appendFrpcLog("[LetsPlayMC] FRPC 未及时退出，正在强制结束进程。");m_frpcProcess->kill();}});refreshFrpcControls();return;}
+    if(!m_frpcProcess)return;
+    const QString id=selectedConsoleId();
+    if(m_frpcProcess->state()!=QProcess::NotRunning){
+        if(m_frpcServerId!=id){message("当前 FRPC 正在为另一台服务器运行，请先切换到该服务器关闭隧道。",true);return;}
+        const auto run=m_frpcRun;
+        appendFrpcLog("[LetsPlayMC] 正在关闭 FRPC…");m_frpcProcess->terminate();
+        QTimer::singleShot(2500,m_frpcProcess,[this,run]{
+            if(m_frpcRun==run&&m_frpcProcess->state()!=QProcess::NotRunning){appendFrpcLog("[LetsPlayMC] FRPC 未及时退出，正在强制结束进程。");m_frpcProcess->kill();}
+        });
+        refreshFrpcControls();return;
+    }
     QSettings st;const QString key="tunnels/"+id+"/";if(!st.value(key+"enabled",false).toBool()||st.value(key+"host").toString().trimmed().isEmpty()){message("当前服务器没有已启用的隧道映射，请先在隧道页面保存映射。",true);return;}
-    const QString config=st.value(key+"frpcConfig").toString();QString executable=QDir(QCoreApplication::applicationDirPath()).filePath("frpc");
-#ifdef Q_OS_WIN
-    executable+=".exe";
-#endif
+    const QString config=st.value(key+"frpcConfig").toString();const auto executable=bundledFrpcPath();
     if(!QFileInfo(executable).isFile()||config.isEmpty()||!QFileInfo(config).isFile()){message("FRPC 内置程序或配置文件不可用。请重新解压完整便携包，并在隧道页面选择配置文件。",true);return;}
-    m_frpcServerId=id;appendFrpcLog(QString("[LetsPlayMC] 启动内置 FRPC：%1 -c %2").arg(QFileInfo(executable).fileName(),QFileInfo(config).fileName()));m_frpcProcess->setProgram(executable);m_frpcProcess->setArguments({"-c",config});m_frpcProcess->setWorkingDirectory(QFileInfo(config).absolutePath());m_frpcProcess->start();refreshFrpcControls();
+    QByteArray fingerprint;const auto mapping=Frp::loadConfig(config,&fingerprint);
+    if(!mapping.valid()||fingerprint!=st.value(key+"frpcFingerprint").toByteArray()){
+        message("FRPC 配置已变更或尚未校验，请在隧道页面重新导入后启动。",true);return;
+    }
+    ++m_frpcRun;m_frpcServerId=id;appendFrpcLog(QString("[LetsPlayMC] 启动内置 FRPC：%1 -c %2").arg(QFileInfo(executable).fileName(),QFileInfo(config).fileName()));m_frpcProcess->setProgram(executable);m_frpcProcess->setArguments({"-c",config});m_frpcProcess->setWorkingDirectory(QFileInfo(config).absolutePath());m_frpcProcess->start();refreshFrpcControls();
+}
+
+void MainWindow::updateMarketplaceSources(){
+    if(!m_marketSource)return;
+    const bool configured=m_curseForgeKey&&!m_curseForgeKey->text().trimmed().isEmpty();
+    auto *model=qobject_cast<QStandardItemModel *>(m_marketSource->model());
+    if(model)for(const auto &name:{QString("全部"),QString("CurseForge")}){
+        auto *item=model->item(m_marketSource->findText(name));item->setEnabled(configured);
+        item->setToolTip(configured?QString():QString("请先到设置 → 资源下载配置 CurseForge API Key"));
+    }
+    if(!configured)m_marketSource->setCurrentText("Modrinth");
+    m_marketSource->setToolTip(configured?QString():QString("请先到设置 → 资源下载配置 CurseForge API Key"));
 }
 
 QWidget *MainWindow::settingsPage(){
-    auto *page=new QWidget;auto *layout=pageLayout(page);heading(layout,"设置","让开服助手，变成你习惯的样子。");
+    auto *page=new QWidget;auto *layout=pageLayout(page);heading(layout,"设置","外观、下载源和应用行为。");
+    auto *resources=Ui::card();auto *rc=cardLayout(resources);rc->addWidget(label("资源下载","section"));
+    auto *keyRow=new QHBoxLayout;m_curseForgeKey=new QLineEdit;m_curseForgeKey->setObjectName("curseForgeApiKey");m_curseForgeKey->setEchoMode(QLineEdit::Password);m_curseForgeKey->setClearButtonEnabled(true);m_curseForgeKey->setPlaceholderText("CurseForge API Key");keyRow->addWidget(m_curseForgeKey,1);
+    auto *portal=button("获取密钥",Ui::Symbol::External);portal->setObjectName("curseForgeApiPortal");keyRow->addWidget(portal);rc->addLayout(keyRow);
+    rc->addWidget(label("填写后可选择 CurseForge。密钥仅在本次运行期间有效。",nullptr,true));layout->addWidget(resources);
+    connect(portal,&QPushButton::clicked,this,[]{QDesktopServices::openUrl(QUrl("https://console.curseforge.com/"));});
+    connect(m_curseForgeKey,&QLineEdit::textChanged,this,&MainWindow::updateMarketplaceSources);
     auto *appearance=Ui::card();auto *a=cardLayout(appearance);a->addWidget(label("外观模式与强调色","section"));a->addWidget(label("可跟随系统主题，或固定使用深色、浅色；强调色会应用到按钮、选择状态与焦点提示。",nullptr,true));
+    auto *font=new QComboBox;font->setObjectName("interfaceFont");
+    font->addItem("思源黑体（默认）","source");font->addItem("PingFang SC","pingfang");font->addItem("Material","material");font->addItem("系统字体","system");
+    font->setCurrentIndex(qMax(0,font->findData(QSettings().value("ui/font","source"))));
+    auto *fontRow=new QFormLayout;fontRow->addRow("界面字体",font);a->addLayout(fontRow);
+    auto *fontActual=label("",nullptr,true);a->addWidget(fontActual);
+    auto showFont=[font,fontActual]{fontActual->setText("当前使用："+DesktopSettings::preferredFont(font->currentData().toString()));};showFont();
+    connect(font,&QComboBox::currentIndexChanged,this,[this,font,showFont]{QSettings().setValue("ui/font",font->currentData());applyFont();showFont();});
+    auto *tray=new QCheckBox("最小化到系统托盘");tray->setObjectName("minimizeToTrayToggle");tray->setChecked(QSettings().value("ui/minimizeToTray",true).toBool());a->addWidget(tray);
+    connect(tray,&QCheckBox::toggled,this,[](bool enabled){QSettings().setValue("ui/minimizeToTray",enabled);});
+    auto *login=new QCheckBox("登录系统时自动启动");login->setObjectName("startAtLoginToggle");login->setChecked(!m_offline&&DesktopSettings::startsAtLogin());a->addWidget(login);
+    connect(login,&QCheckBox::toggled,this,[this,login](bool enabled){if(!m_offline&&!DesktopSettings::setStartsAtLogin(enabled)){const QSignalBlocker blocker(login);login->setChecked(DesktopSettings::startsAtLogin());message("无法更改系统启动设置，请检查当前账户权限。",true);}});
     auto *themes=new QHBoxLayout;m_systemThemeButton=button("跟随系统",Ui::Symbol::Settings);m_systemThemeButton->setObjectName("systemTheme");m_lightButton=button("浅色",Ui::Symbol::Sun);m_lightButton->setObjectName("lightTheme");m_darkButton=button("深色",Ui::Symbol::Moon);m_darkButton->setObjectName("darkTheme");for(auto *b:{m_systemThemeButton,m_lightButton,m_darkButton}){b->setMinimumHeight(48);themes->addWidget(b);}a->addLayout(themes);
     auto *accentRow=new QHBoxLayout;accentRow->addWidget(label("强调色"));m_accentColor=new QComboBox;m_accentColor->setObjectName("accentColor");const QList<QPair<QString,QString>> accents={{"蔚蓝色","#66b2ff"},{"淡绿色","#ccffcc"},{"玫瑰红","#ff0000"},{"樱花粉","#FFCDF7"},{"富贵金","#ECE03B"}};for(const auto &entry:accents){QPixmap swatch(18,18);swatch.fill(QColor(entry.second));m_accentColor->addItem(QIcon(swatch),entry.first+"  "+entry.second,entry.second);}accentRow->addWidget(m_accentColor,1);a->addLayout(accentRow);connect(m_accentColor,&QComboBox::currentIndexChanged,this,[this]{m_accentValue=m_accentColor->currentData().toString();QSettings().setValue("ui/accent",m_accentValue);setThemeMode(m_themeModeValue);});
     auto *startup=new QCheckBox("启动时播放 LPMC 水滴动画（可点击或按 Esc 跳过）");startup->setObjectName("startupAnimationToggle");startup->setChecked(QSettings().value("ui/startupAnimation",true).toBool());a->addWidget(startup);connect(startup,&QCheckBox::toggled,this,[](bool enabled){QSettings().setValue("ui/startupAnimation",enabled);});layout->addWidget(appearance);connect(m_systemThemeButton,&QPushButton::clicked,this,[this]{setThemeMode("system");});connect(m_lightButton,&QPushButton::clicked,this,[this]{setThemeMode("light");});connect(m_darkButton,&QPushButton::clicked,this,[this]{setThemeMode("dark");});
-    auto *java=Ui::card();auto *j=cardLayout(java);j->addWidget(label("默认 Java 环境","section"));j->addWidget(label("为新建服务端使用此路径。不同游戏版本可以在创建时单独指定 Java。",nullptr,true));auto *javaRow=new QHBoxLayout;QSettings settings;m_defaultJava=new QLineEdit(settings.value("java/path","java").toString());auto *browse=button("浏览",Ui::Symbol::Folder);auto *scan=button("自动检测",Ui::Symbol::Search);connect(scan,&QPushButton::clicked,this,[this]{discoverJava(m_defaultJava);});auto *save=button("保存",Ui::Symbol::Check,true);javaRow->addWidget(m_defaultJava,1);javaRow->addWidget(browse);javaRow->addWidget(scan);javaRow->addWidget(save);j->addLayout(javaRow);layout->addWidget(java);connect(browse,&QPushButton::clicked,this,[this]{chooseJava(m_defaultJava);});connect(save,&QPushButton::clicked,this,[this]{if(m_defaultJava->text().trimmed().isEmpty()){message("Java 路径不能为空。",true);return;}QSettings s;s.setValue("java/path",m_defaultJava->text().trimmed());m_java->setText(m_defaultJava->text().trimmed());message("已保存默认 Java 路径。");});
+    auto *java=Ui::card();auto *j=cardLayout(java);j->addWidget(label("默认 Java 环境","section"));
+    auto *javaRow=new QHBoxLayout;QSettings settings;
+    m_defaultJava=new QComboBox;m_defaultJava->setObjectName("defaultJavaPath");m_defaultJava->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);m_defaultJava->setMinimumContentsLength(12);
+    populateJavaChoices(m_defaultJava,m_runtimes);setJavaChoice(m_defaultJava,settings.value("java/path").toString());
+    auto *browse=button("浏览",Ui::Symbol::Folder);auto *scan=button("自动检测",Ui::Symbol::Search);auto *save=button("保存",Ui::Symbol::Check,true);
+    javaRow->addWidget(m_defaultJava,1);javaRow->addWidget(browse);javaRow->addWidget(scan);javaRow->addWidget(save);j->addLayout(javaRow);
+    m_defaultJavaScanHint=label("",nullptr,true);j->addWidget(m_defaultJavaScanHint);layout->addWidget(java);
+    connect(scan,&QPushButton::clicked,this,&MainWindow::discoverJava);connect(browse,&QPushButton::clicked,this,[this]{chooseJava(m_defaultJava);});
+    connect(save,&QPushButton::clicked,this,[this]{const auto path=m_defaultJava->currentData().toString();QSettings().setValue("java/path",path);if(m_editId.isEmpty())setJavaChoice(m_java,path);message("已保存默认 Java 选择。");});
     auto *frp=Ui::card();auto *frpLayout=cardLayout(frp);frpLayout->addWidget(label("FRP 隧道服务商","section"));frpLayout->addWidget(label("选择服务商时自动检查本应用的服务商会话；未连接时会弹出登录提示，可直接访问官网。系统浏览器的登录状态无法自动共享给桌面程序；隧道创建与选择需在服务商官网完成。此工具不会收集或保存账号密码、Token。",nullptr,true));
     m_frpProvider=new QComboBox;m_frpProvider->setObjectName("frpProvider");populateFrpProviders(m_frpProvider);
     auto *frpRow=new QHBoxLayout;frpRow->addWidget(m_frpProvider,1);auto *frpSite=button("访问官网",Ui::Symbol::Arrow,true);frpSite->setObjectName("visitFrpProvider");frpRow->addWidget(frpSite);frpLayout->addLayout(frpRow);m_frpStatus=label("选择服务商时自动检查本应用会话；未连接时提示登录。",nullptr,true);m_frpStatus->setObjectName("frpProviderStatus");frpLayout->addWidget(m_frpStatus);layout->addWidget(frp);
-    connect(m_frpProvider,&QComboBox::currentTextChanged,this,[this]{checkFrpProvider();});connect(frpSite,&QPushButton::clicked,this,[this]{openFrpPortal(false);});
+    m_frpConnect=button("连接账户",Ui::Symbol::Arrow);m_frpConnect->setObjectName("connectFrpAccount");m_frpDisconnect=button("退出登录",Ui::Symbol::Close);frpRow->insertWidget(1,m_frpConnect);frpRow->insertWidget(2,m_frpDisconnect);connect(m_frpConnect,&QPushButton::clicked,this,&MainWindow::connectFrpAccount);connect(m_frpDisconnect,&QPushButton::clicked,this,[this]{const auto provider=m_frpProvider->currentText();m_frpAuth.remove(provider);m_frpAccount.remove(provider);++m_frpSessions[provider];checkFrpProvider();});connect(m_frpProvider,&QComboBox::currentTextChanged,this,&MainWindow::checkFrpProvider);connect(frpSite,&QPushButton::clicked,this,[this]{openFrpPortal(false);});checkFrpProvider();
     auto *coreSources=Ui::card();auto *cs=cardLayout(coreSources);cs->addWidget(label("服务端核心下载源","section"));cs->addWidget(label("适用于原版、Fabric、Forge、NeoForge 与 Paper 系核心安装包。每行填写一个 HTTPS 镜像模板并包含 {url}；模板会收到完整下载 URL。助手按速度排序尝试，失败或摘要校验不符时回退官方源。",nullptr,true));auto *coreSourceRow=new QHBoxLayout;auto *corePreference=new QComboBox;corePreference->setObjectName("coreSourcePreference");corePreference->addItems({"优先选择最快的下载源","优先选择官方源","优先自定义镜像源"});coreSourceRow->addWidget(label("来源策略"));coreSourceRow->addWidget(corePreference,1);cs->addLayout(coreSourceRow);auto *presetRow=new QHBoxLayout;auto *coreMirrorPreset=new QComboBox;coreMirrorPreset->setObjectName("coreMirrorPreset");coreMirrorPreset->addItem("预设：常用 GitHub 镜像组合", "common");coreMirrorPreset->addItem("预设：仅使用官方源", "official");auto *applyCorePreset=button("应用预设",Ui::Symbol::Check);applyCorePreset->setObjectName("applyCoreMirrorPreset");presetRow->addWidget(coreMirrorPreset,1);presetRow->addWidget(applyCorePreset);cs->addLayout(presetRow);auto *coreMirrorList=new QPlainTextEdit;coreMirrorList->setObjectName("coreMirrorList");coreMirrorList->setMaximumHeight(84);coreMirrorList->setPlaceholderText("每行填写一个 HTTPS 镜像模板，并使用 {url} 占位符。");QSettings coreSettings;corePreference->setCurrentIndex(coreSettings.value("core/sourcePreference",0).toInt());const QStringList defaultMirrors={"https://gh-proxy.com/{url}","https://ghproxy.net/{url}","https://ghfast.top/{url}"};coreMirrorList->setPlainText(coreSettings.value("core/mirrors",defaultMirrors).toStringList().join("\n"));connect(applyCorePreset,&QPushButton::clicked,this,[coreMirrorPreset,coreMirrorList]{coreMirrorList->setPlainText(coreMirrorPreset->currentData().toString()=="official"?QString():QStringList{"https://gh-proxy.com/{url}","https://ghproxy.net/{url}","https://ghfast.top/{url}"}.join("\n"));});cs->addWidget(coreMirrorList);cs->addWidget(label("核心上游源示例：Mojang piston-data · Fabric meta.fabricmc.net · Forge maven.minecraftforge.net · NeoForge maven.neoforged.net · Paper api.papermc.io。GitHub 代理模板只适用于 GitHub 托管的安装包；其他上游源继续使用官方地址。",nullptr,true));auto *saveCoreSources=button("保存核心下载源",Ui::Symbol::Check,true);saveCoreSources->setObjectName("saveCoreSources");cs->addWidget(saveCoreSources);connect(saveCoreSources,&QPushButton::clicked,this,[this,corePreference,coreMirrorList]{QStringList values;for(const auto &line:coreMirrorList->toPlainText().split('\n')){const auto value=line.trimmed();if(value.isEmpty())continue;const QUrl u(value);if(u.scheme()!="https"||u.host().isEmpty()||!value.contains("{url}")){message("每个镜像必须是 HTTPS 地址并包含 {url} 占位符。",true);return;}values<<value;}QSettings s;s.setValue("core/sourcePreference",corePreference->currentIndex());s.setValue("core/mirrors",values);message("核心下载源设置已保存；下载失败或摘要校验不通过时会回退官方源。");});layout->addWidget(coreSources);    auto *updates=Ui::card();auto *u=cardLayout(updates);u->addWidget(label("自动更新","section"));u->addWidget(label("检查 GitHub Releases，下载后先校验 SHA-256，再安全替换程序文件。服务器与偏好设置保存在独立数据目录。",nullptr,true));
     QSettings updateSettings; m_autoUpdates=new QCheckBox("启动时自动检查更新");m_autoUpdates->setObjectName("autoUpdateToggle");m_autoUpdates->setChecked(updateSettings.value("updates/autoCheck",true).toBool());m_devUpdates=new QCheckBox("检查 dev 预发布版本");m_devUpdates->setObjectName("devUpdateToggle");m_devUpdates->setChecked(updateSettings.value("updates/devEnabled",false).toBool());u->addWidget(m_autoUpdates);u->addWidget(m_devUpdates);u->addWidget(label("dev 通道默认关闭；开启后将以最新 dev 版本作为更新目标。","notice"));
     auto *sourceRow=new QHBoxLayout;sourceRow->addWidget(label("下载源优先级","section"));m_updateSource=new QComboBox;m_updateSource->setObjectName("updateSourcePreference");m_updateSource->addItem("优先选择最快的下载源");m_updateSource->addItem("官方源");sourceRow->addWidget(m_updateSource,1);u->addLayout(sourceRow);
@@ -518,13 +1198,24 @@ QWidget *MainWindow::settingsPage(){
     const QString storedPreference=updateSettings.value("updates/sourcePreference","优先选择最快的下载源").toString();if(m_updateSource->findText(storedPreference)<0&&storedPreference.startsWith("镜像："))m_updateSource->addItem(storedPreference);m_updateSource->setCurrentText(storedPreference);
     auto saveUpdateSettings=[this]{QSettings s;s.setValue("updates/autoCheck",m_autoUpdates->isChecked());s.setValue("updates/devEnabled",m_devUpdates->isChecked());s.setValue("updates/sourcePreference",m_updateSource->currentText());QStringList list;for(const auto &line:m_mirrorList->toPlainText().split('\n'))if(!line.trimmed().isEmpty())list<<line.trimmed().remove(QRegularExpression("/$"));s.setValue("updates/mirrors",list);};
     connect(m_autoUpdates,&QCheckBox::toggled,this,[saveUpdateSettings](bool){saveUpdateSettings();});connect(m_devUpdates,&QCheckBox::toggled,this,[saveUpdateSettings](bool){saveUpdateSettings();});connect(m_updateSource,&QComboBox::currentTextChanged,this,[saveUpdateSettings](const QString &){saveUpdateSettings();});connect(m_mirrorList,&QPlainTextEdit::textChanged,this,[this,saveUpdateSettings]{const QString selected=m_updateSource->currentText();QStringList hosts;for(const auto &line:m_mirrorList->toPlainText().split('\n'))if(!line.trimmed().isEmpty())hosts<<line.trimmed().remove(QRegularExpression("/$"));m_updateSource->blockSignals(true);while(m_updateSource->count()>2)m_updateSource->removeItem(2);for(const auto &host:hosts)m_updateSource->addItem("镜像："+host);m_updateSource->setCurrentText(selected);m_updateSource->blockSignals(false);saveUpdateSettings();});
-    connect(checkUpdate,&QPushButton::clicked,this,[this]{m_updater->checkForUpdates(true,m_devUpdates->isChecked());});connect(m_downloadUpdate,&QPushButton::clicked,this,[this]{startUpdateDownload();});
+    if(!m_updater->canApplyUpdate())m_downloadUpdate->setText("查看安装包");
+    connect(checkUpdate,&QPushButton::clicked,this,[this]{if(!m_updateApplying)m_updater->checkForUpdates(true,m_devUpdates->isChecked());});connect(m_downloadUpdate,&QPushButton::clicked,this,[this]{startUpdateDownload();});
     auto *storage=Ui::card();auto *s=cardLayout(storage);s->addWidget(label("本地数据与隐私","section"));auto *path=label(m_manager.dataDirectory(),nullptr,true);path->setTextInteractionFlags(Qt::TextSelectableByMouse);s->addWidget(path);s->addWidget(label("配置仅保存在本机；不内置账号、令牌或密码，不采集使用统计。查询版本和下载核心会连接相应的上游服务。",nullptr,true));auto *open=button("打开数据目录",Ui::Symbol::Folder);s->addWidget(open,0,Qt::AlignLeft);connect(open,&QPushButton::clicked,this,[this]{openDirectory(m_manager.dataDirectory());});layout->addWidget(storage);layout->addStretch();return scrollPage(page);
 }
 
 QWidget *MainWindow::aboutPage(){
-    auto *page=new QWidget;auto *layout=pageLayout(page);heading(layout,"关于 LetsPlayMC","每一个值得期待的世界，都从一次简单的开始诞生。");
-    auto *card=Ui::card();auto *c=cardLayout(card);auto *logo=label("");logo->setObjectName("aboutLogo");logo->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);logo->setPixmap(Ui::brandIcon().pixmap(72,72));c->addWidget(logo);auto *name=label("LetsPlayMC","heading");c->addWidget(name);auto *aboutVersion=label(QString("Minecraft 开服助手 · v%1").arg(QStringLiteral(LETSPLAYMC_VERSION)),nullptr,true);aboutVersion->setObjectName("aboutVersion");c->addWidget(aboutVersion);c->addWidget(label("创作者  shenshui6","section"));c->addWidget(label("C++20 / Qt 6 原生桌面应用\nWindows · macOS · Debian Linux · Arch Linux",nullptr,true));c->addWidget(label("界面参考 PCL 的导航与卡片设计，所有图标与场景均为独立绘制。\n本项目不隶属于 Mojang、Microsoft 或 PCL，服务端核心与模组归各自作者所有。",nullptr,true));auto *repo=button("访问 GitHub 仓库",Ui::Symbol::Arrow,true);repo->setObjectName("visitGithubRepository");c->addWidget(repo);connect(repo,&QPushButton::clicked,this,[this]{if(!QDesktopServices::openUrl(QUrl("https://github.com/shenui6/LetsPlayMC")))message("无法打开 GitHub 仓库，请检查系统浏览器设置。",true);});layout->addWidget(card);
+    auto *page=new QWidget;auto *layout=pageLayout(page);layout->addWidget(label("关于","heading"));
+    auto *card=Ui::card();auto *c=cardLayout(card);auto *brand=new QHBoxLayout;
+    auto *logo=label("");logo->setObjectName("aboutLogo");logo->setPixmap(Ui::brandIcon().pixmap(60,60));brand->addWidget(logo);
+    auto *identity=new QVBoxLayout;identity->setSpacing(2);identity->addWidget(label("LetsPlayMC","heading"));
+    auto *aboutVersion=label(QString("Minecraft 开服助手 · v%1 · %2").arg(QStringLiteral(LETSPLAYMC_VERSION),buildOriginLabel()),nullptr,true);aboutVersion->setObjectName("aboutVersion");identity->addWidget(aboutVersion);brand->addLayout(identity,1);c->addLayout(brand);
+    c->addWidget(label("由 shenshui6 开发 · MIT 开源","section"));
+    c->addWidget(label("面向 Minecraft Java 版的桌面开服助手。服务端文件保存在本机，可在同一个工作台管理多个服务器。",nullptr,true));
+    c->addWidget(label("本项目与 Mojang、Microsoft 无隶属关系。第三方核心、模组和插件适用各自的许可证。",nullptr,true));
+    auto *links=new QHBoxLayout;auto *repo=button("访问 GitHub 仓库",Ui::Symbol::External,true);repo->setObjectName("visitGithubRepository");links->addWidget(repo);
+    auto *issues=button("反馈问题",Ui::Symbol::External);links->addWidget(issues);links->addStretch();c->addLayout(links);
+    connect(repo,&QPushButton::clicked,this,[]{QDesktopServices::openUrl(QUrl("https://github.com/shenui6/LetsPlayMC"));});
+    connect(issues,&QPushButton::clicked,this,[]{QDesktopServices::openUrl(QUrl("https://github.com/shenui6/LetsPlayMC/issues"));});layout->addWidget(card);
     auto *license=Ui::card();auto *l=cardLayout(license);l->addWidget(label("开放源代码 · MIT License","section"));auto *licenseText=label("Copyright © 2026 shenshui6\n\n允许使用、复制、修改、分发及商业使用本项目源码，需保留版权与许可声明。软件按现状提供，不作担保。完整英文许可见源码 LICENSE。\n\nQt、libarchive、toml++ 等第三方库遵循各自许可证；分发时请保留对应许可。Minecraft EULA 和服务端核心许可证独立适用。",nullptr,true);l->addWidget(licenseText);layout->addWidget(license);layout->addStretch();return scrollPage(page);
 }
 
@@ -548,15 +1239,22 @@ void MainWindow::rebuildServers(){
 void MainWindow::updateProfiles(){
     const auto consoleId=m_consoleTarget->currentData().toString(),modId=m_modTarget->currentData().toString();
     m_consoleTarget->clear();m_modTarget->clear();if(m_editId.isEmpty())m_name->setText(QString("服务器%1").arg(m_manager.profiles().size()+1));for(const auto &p:m_manager.profiles()){m_consoleTarget->addItem(p.name+" · "+coreName(p.core),p.id);if(p.installed)m_modTarget->addItem(p.name+" · "+coreName(p.core),p.id);}
-    int ix=m_consoleTarget->findData(consoleId);if(ix>=0)m_consoleTarget->setCurrentIndex(ix);ix=m_modTarget->findData(modId);if(ix>=0)m_modTarget->setCurrentIndex(ix);rebuildServers();
+    int ix=m_consoleTarget->findData(consoleId);if(ix>=0)m_consoleTarget->setCurrentIndex(ix);ix=m_modTarget->findData(modId);if(ix>=0)m_modTarget->setCurrentIndex(ix);
+    if(m_marketServer){
+        const QSignalBlocker block(m_marketServer);const auto old=m_marketServer->currentData().toString();
+        m_marketServer->clear();m_marketServer->addItem("不选择服务器",QString());
+        for(const auto &p:m_manager.profiles())if(p.installed)m_marketServer->addItem(p.name+" · "+p.gameVersion,p.id);
+        m_marketServer->setCurrentIndex(qMax(0,m_marketServer->findData(old)));updateDownloadTarget();
+    }
+    rebuildServers();
 }
 ServerProfile MainWindow::profile(const QString &id)const{for(const auto &p:m_manager.profiles())if(p.id==id)return p;return {};}
 QString MainWindow::selectedConsoleId()const{return m_consoleTarget->currentData().toString();}
 void MainWindow::showPage(int page){
-    if(page>=100){const int section=page;switch(section){case 100:page=7;m_detailSection="properties";break;case 101:case 102:{const bool plugin=section==102;const auto p=profile(m_selectedServerId);const bool supported=plugin?(p.pluginApi.contains("bukkit",Qt::CaseInsensitive)||p.pluginApi.contains("spigot",Qt::CaseInsensitive)||p.pluginApi.contains("paper",Qt::CaseInsensitive)):(p.core=="fabric"||p.core=="forge"||p.core=="neoforge"||p.modLoader.contains("fabric",Qt::CaseInsensitive)||p.modLoader.contains("forge",Qt::CaseInsensitive));const QString name=plugin?"plugins":"mods";if(!supported&&!m_forcedDetailSections.contains(m_selectedServerId+":"+name)){const QString warning=plugin?"当前核心未检测到 Bukkit / Spigot / Paper 插件 API。":"当前核心未检测到 Fabric / Forge / NeoForge 模组加载器。";if(!confirmCompatibility(p.name,warning,plugin)){rebuildNavigation();return;}m_forcedDetailSections.insert(m_selectedServerId+":"+name);}m_detailSection=name;page=2;if(m_modTarget){const int ix=m_modTarget->findData(m_selectedServerId);if(ix>=0)m_modTarget->setCurrentIndex(ix);}if(m_modFilter)m_modFilter->setCurrentIndex(plugin?5:0);renderMods();break;}case 103:editServer(m_selectedServerId);return;case 104:page=3;if(m_consoleTarget){const int ix=m_consoleTarget->findData(m_selectedServerId);if(ix>=0)m_consoleTarget->setCurrentIndex(ix);}break;default:return;}}
-    if(page<0||page>=m_pages->count())return;m_pages->setCurrentIndex(page);static const QStringList names={"工作台 / 首页","服务端 / 创建","工具 / 模组筛选","服务端 / 控制台","偏好 / 设置","信息 / 关于","服务器列表","服务器 / 属性","服务端 / 隧道"};m_pageCaption->setText(names.value(page,"LetsPlayMC"));rebuildNavigation();if(page==3)refreshFrpcControls();
+    if(page>=100){const int section=page;switch(section){case 110:page=9;setDownloadType("mod");break;case 111:page=9;setDownloadType("plugin");break;case 100:page=7;m_detailSection="properties";break;case 101:case 102:{const bool plugin=section==102;const auto p=profile(m_selectedServerId);const bool supported=plugin?(p.pluginApi.contains("bukkit",Qt::CaseInsensitive)||p.pluginApi.contains("spigot",Qt::CaseInsensitive)||p.pluginApi.contains("paper",Qt::CaseInsensitive)):(p.core=="fabric"||p.core=="forge"||p.core=="neoforge"||p.modLoader.contains("fabric",Qt::CaseInsensitive)||p.modLoader.contains("forge",Qt::CaseInsensitive));const QString name=plugin?"plugins":"mods";if(!supported&&!m_forcedDetailSections.contains(m_selectedServerId+":"+name)){const QString warning=plugin?"当前核心未检测到 Bukkit / Spigot / Paper 插件 API。":"当前核心未检测到 Fabric / Forge / NeoForge 模组加载器。";if(!confirmCompatibility(p.name,warning,plugin)){rebuildNavigation();return;}m_forcedDetailSections.insert(m_selectedServerId+":"+name);}m_detailSection=name;page=2;if(m_modTarget){const int ix=m_modTarget->findData(m_selectedServerId);if(ix>=0)m_modTarget->setCurrentIndex(ix);}if(m_modFilter)m_modFilter->setCurrentIndex(plugin?5:0);renderMods();break;}case 103:editServer(m_selectedServerId);return;case 104:page=3;if(m_consoleTarget){const int ix=m_consoleTarget->findData(m_selectedServerId);if(ix>=0)m_consoleTarget->setCurrentIndex(ix);}break;default:return;}}
+    if(page<0||page>=m_pages->count())return;m_pages->setCurrentIndex(page);static const QStringList names={"工作台 / 首页","服务端 / 创建","工具 / 模组筛选","服务端 / 控制台","偏好 / 设置","信息 / 关于","服务器列表","服务器 / 属性","服务端 / 隧道","资源下载"};m_pageCaption->setText(names.value(page,"LetsPlayMC"));rebuildNavigation();if(page==3)refreshFrpcControls();
     if(page==7){const auto p=profile(m_selectedServerId);if(p.id.isEmpty())return;m_detailName->setText(p.name);m_detailCore->setText(coreName(p.core)+" · Minecraft "+p.gameVersion);m_detailStatus->setText(m_manager.isRunning(p.id)?"● 运行中":p.installed?"● 已停止":"● 安装未完成");const auto set=[&](const QString &key,const QString &value){if(auto *v=findChild<QLabel *>("property_"+key))v->setText(value);};set("服务器地址",QString("localhost:%1").arg(p.port));set("创建时间",QDateTime::fromString(p.createdAt,Qt::ISODate).toLocalTime().toString("yyyy-MM-dd HH:mm"));set("游戏版本",p.gameVersion);set("Java",p.javaPath);set("内存",QString("%1 MB").arg(p.memoryMb));set("端口",QString::number(p.port));set("最大人数",QString::number(p.maxPlayers));set("正版验证",p.onlineMode?"开启":"关闭");set("世界目录",p.directory);if(auto *status=findChild<QLabel *>("property_当前人数"))status->setText(QString("%1 / %2").arg(m_playerCounts.value(p.id,-1)<0?QString("—"):QString::number(m_playerCounts.value(p.id))).arg(p.maxPlayers));}
-    if(page==8){const auto p=profile(m_selectedServerId);if(p.id.isEmpty())return;QSettings st;const QString key="tunnels/"+p.id+"/";const QString provider=st.value(key+"provider","ChmlFrp").toString();m_loadingTunnel=true;m_tunnelProvider->setCurrentText(provider);m_loadingTunnel=false;m_tunnelHost->setText(st.value(key+"host").toString());m_tunnelRemotePort->setValue(st.value(key+"remotePort",25565).toInt());m_tunnelLocalPort->setValue(st.value(key+"localPort",p.port).toInt());if(m_frpcConfig)m_frpcConfig->setText(st.value(key+"frpcConfig").toString());refreshFrpcControls();if(m_tunnelLocalPort->value()!=p.port){m_tunnelStatus->setText(QString("端口不匹配：服务器 %1，隧道本地端口 %2。").arg(p.port).arg(m_tunnelLocalPort->value()));if(!m_tunnelHost->text().trimmed().isEmpty()&&st.value(key+"enabled",true).toBool()){QMessageBox box(QMessageBox::Warning,"隧道与本地端口不匹配",QString("服务器端口为 %1，隧道指向本地端口 %2。是否继续使用此隧道？").arg(p.port).arg(m_tunnelLocalPort->value()),QMessageBox::NoButton,this);auto *force=box.addButton("强制使用",QMessageBox::RejectRole);auto *decline=box.addButton("不使用此隧道",QMessageBox::AcceptRole);decline->setProperty("primary",true);decline->style()->unpolish(decline);decline->style()->polish(decline);box.setDefaultButton(decline);box.exec();if(box.clickedButton()==decline){st.setValue(key+"enabled",false);m_tunnelStatus->setText("已选择不使用此隧道。");}else if(box.clickedButton()==force){st.setValue(key+"enabled",true);m_tunnelStatus->setText("已强制使用此隧道；请确认本地与远端配置一致。");}}}}
+    if(page==8)loadTunnelPage();
     if(page==6){filterServerList();m_pendingListQueries.clear();for(const auto &p:m_manager.profiles())if(p.installed)m_pendingListQueries<<p.id;probeNextServer();}
 }
 void MainWindow::rebuildNavigation(){
@@ -564,12 +1262,13 @@ void MainWindow::rebuildNavigation(){
     while(auto *item=m_navLayout->takeAt(0)){if(auto *widget=item->widget()){if(auto *navButton=qobject_cast<QAbstractButton *>(widget))m_nav->removeButton(navButton);widget->deleteLater();}delete item;}
     const int current=m_pages?m_pages->currentIndex():0;
     const bool detail=!m_selectedServerId.isEmpty()&&(current==7||current==8||current==2||current==3||(current==1&&m_editId==m_selectedServerId));
-    auto add=[&](const QString &text,Ui::Symbol icon,int id,bool checked=false,bool muted=false){auto *b=button("  "+text,icon,false);b->setObjectName("nav");b->setCheckable(true);b->setIconSize(QSize(19,19));if(muted)b->setStyleSheet("QPushButton{color:#93a0b2;background:transparent;} QPushButton:hover{background:rgba(126,145,170,0.12);}");m_nav->addButton(b,id);m_navLayout->addWidget(b);if(checked)b->setChecked(true);};
+    auto add=[&](const QString &text,Ui::Symbol icon,int id,bool checked=false,bool muted=false){auto *b=button(m_sidebarCollapsed?QString():text,icon,false);b->setObjectName("nav");b->setProperty("compact",m_sidebarCollapsed);b->setProperty("muted",muted);b->setToolTip(text);b->setAccessibleName(text);b->setCheckable(true);b->setIconSize(QSize(19,19));m_nav->addButton(b,id);m_navLayout->addWidget(b);if(checked)b->setChecked(true);};
     if(detail){const auto p=profile(m_selectedServerId);auto *name=label(p.name,"eyebrow");name->setWordWrap(true);m_navLayout->addWidget(name);m_navLayout->addSpacing(14);
         const bool supportsMods=p.core=="fabric"||p.core=="forge"||p.core=="neoforge"||p.modLoader.contains("fabric",Qt::CaseInsensitive)||p.modLoader.contains("forge",Qt::CaseInsensitive);const bool supportsPlugins=p.pluginApi.contains("bukkit",Qt::CaseInsensitive)||p.pluginApi.contains("spigot",Qt::CaseInsensitive)||p.pluginApi.contains("paper",Qt::CaseInsensitive);
         add("属性",Ui::Symbol::Info,100,current==7);add("MOD",Ui::Symbol::Mods,101,current==2&&m_detailSection=="mods",!supportsMods);add("插件",Ui::Symbol::Mods,102,current==2&&m_detailSection=="plugins",!supportsPlugins);add("隧道",Ui::Symbol::Arrow,105,current==8);add("设置",Ui::Symbol::Settings,103,current==1&&m_editId==m_selectedServerId);add("控制台",Ui::Symbol::Console,104,current==3);m_navLayout->addStretch();auto *back=button("  ‹  返回服务器列表",Ui::Symbol::Back);back->setObjectName("backToServers");connect(back,&QPushButton::clicked,this,[this]{showPage(6);});m_navLayout->addWidget(back);return;
     }
-    add("首页",Ui::Symbol::Home,0,current==0);add("服务器列表",Ui::Symbol::Mods,6,current==6||current==1||current==7||current==8);add("设置",Ui::Symbol::Settings,4,current==4);add("关于",Ui::Symbol::Info,5,current==5);m_navLayout->addStretch();
+    if(current==9){m_navLayout->addWidget(label("资源下载","eyebrow"));m_navLayout->addSpacing(14);add("MOD",Ui::Symbol::Mods,110,m_downloadType=="mod");add("插件",Ui::Symbol::Mods,111,m_downloadType=="plugin");m_navLayout->addStretch();auto *back=button("  ‹  返回首页",Ui::Symbol::Back);back->setObjectName("backFromDownloads");connect(back,&QPushButton::clicked,this,[this]{showPage(0);});m_navLayout->addWidget(back);return;}
+    add("首页",Ui::Symbol::Home,0,current==0);add("服务器列表",Ui::Symbol::Mods,6,current==6||current==1||current==7||current==8);add("资源下载",Ui::Symbol::Download,9,current==9);add("设置",Ui::Symbol::Settings,4,current==4);add("关于",Ui::Symbol::Info,5,current==5);m_navLayout->addStretch();
 }
 
 void MainWindow::filterServerList(){
@@ -602,15 +1301,35 @@ void MainWindow::setThemeMode(const QString &mode,bool persist){
     }
 }
 void MainWindow::applyTheme(bool dark){m_dark=dark;if(m_surface){m_surface->dark=dark;m_surface->update();}setStyleSheet(Ui::styleSheet(dark,m_accentValue));const QString logStyle=QString("QPlainTextEdit {background:#142030;color:#c4d1e4;border:1px solid #2e3f57;border-radius:9px;padding:14px;font-size:12px;selection-background-color:%1;selection-color:#202124;}").arg(m_accentValue);if(m_console)m_console->setStyleSheet(logStyle);if(m_frpcConsole)m_frpcConsole->setStyleSheet(logStyle);if(auto *eula=findChild<QLabel *>("eulaLink")){const QString linkColor=dark?m_accentValue:QString("#333639");eula->setText(QString("<a href=\"https://aka.ms/MinecraftEULA\" style=\"color:%1\">阅读 Minecraft EULA ↗</a>").arg(linkColor));}if(m_hero)m_hero->setDark(dark);}
-void MainWindow::chooseJava(QLineEdit *target){const auto path=QFileDialog::getOpenFileName(this,"选择 java 可执行文件",QFileInfo(target->text()).absolutePath(),
+void MainWindow::chooseJava(QComboBox *target){const auto path=QFileDialog::getOpenFileName(this,"选择 java 可执行文件",QFileInfo(target->currentData().toString()).absolutePath(),
 #ifdef Q_OS_WIN
     "Java (java.exe);;所有文件 (*)"
 #else
     "所有文件 (*)"
 #endif
-);if(!path.isEmpty())target->setText(path);}
+);if(!path.isEmpty())setJavaChoice(target,path);}
 void MainWindow::openDirectory(const QString &path){if(!QFileInfo::exists(path)){message("目录尚不存在。",true);return;}QDesktopServices::openUrl(QUrl::fromLocalFile(path));}
 void MainWindow::message(const QString &text,bool error){m_globalStatus->setText(text.section('\n',0,0));m_globalStatus->setToolTip(text);if(error)QMessageBox::warning(this,"LetsPlayMC",text);}
+void MainWindow::applyFont(){
+    QFont font(DesktopSettings::preferredFont(QSettings().value("ui/font","source").toString()));
+    font.setPixelSize(13);QApplication::setFont(font);setFont(font);
+}
+bool MainWindow::minimizeToTray(){
+    if(!QSettings().value("ui/minimizeToTray",true).toBool()||!QSystemTrayIcon::isSystemTrayAvailable())return false;
+    if(!m_tray){
+        m_tray=new QSystemTrayIcon(windowIcon(),this);m_tray->setToolTip("LetsPlayMC");
+        auto *menu=new QMenu(this);m_tray->setContextMenu(menu);
+        auto restore=[this]{setWindowState(windowState()&~Qt::WindowMinimized);show();raise();activateWindow();};
+        connect(menu->addAction("显示 LetsPlayMC"),&QAction::triggered,this,restore);
+        connect(menu->addAction("退出"),&QAction::triggered,this,[this,restore]{restore();close();});
+        connect(m_tray,&QSystemTrayIcon::activated,this,[restore](QSystemTrayIcon::ActivationReason reason){if(reason==QSystemTrayIcon::Trigger||reason==QSystemTrayIcon::DoubleClick)restore();});
+    }
+    m_tray->show();hide();return true;
+}
+void MainWindow::changeEvent(QEvent *event){
+    QMainWindow::changeEvent(event);
+    if(event->type()==QEvent::WindowStateChange&&isMinimized())QTimer::singleShot(0,this,[this]{if(isMinimized())minimizeToTray();});
+}
 bool MainWindow::eventFilter(QObject *obj,QEvent *event){
     if(obj==m_command&&event->type()==QEvent::KeyPress){
         const auto *key=static_cast<QKeyEvent *>(event);
@@ -629,9 +1348,31 @@ void MainWindow::dropEvent(QDropEvent *event){QStringList paths;for(const auto &
 
 void MainWindow::checkPort(){if(!m_portStatus||m_portStatus->property("checking").toBool())return;const auto port=quint16(m_port->value());m_portStatus->setProperty("checking",true);auto *watcher=new QFutureWatcher<PortStatus>(this);connect(watcher,&QFutureWatcher<PortStatus>::finished,this,[this,watcher,port]{const auto status=watcher->result();watcher->deleteLater();m_portStatus->setProperty("checking",false);if(port!=m_port->value()){checkPort();return;}m_portStatus->setText(status.message);m_portStatus->setStyleSheet(status.state==PortStatus::Available?(m_dark?"color:#6bd69e;":"color:#176b46;"):(m_dark?"color:#ff8d97;":"color:#b42332;"));m_portStatus->setProperty("available",status.state==PortStatus::Available);});watcher->setFuture(QtConcurrent::run([port]{return PortInspector::check(port);}));}
 void MainWindow::chooseIcon(){const auto file=QFileDialog::getOpenFileName(this,"选择服务器 Logo",{},"图片 (*.png *.jpg *.jpeg *.bmp *.webp)");if(file.isEmpty())return;QString error;const auto icon=ServerManager::normalizedIcon(file,&error);if(icon.isNull()){message(error,true);return;}m_iconSource=file;m_logoPreview->setPixmap(QPixmap::fromImage(icon));}
-void MainWindow::discoverJava(QLineEdit *target){if(m_javaScanning){if(target)message("Java 检测正在进行，请稍候。");return;}m_javaScanning=true;if(m_globalStatus)m_globalStatus->setText("正在检测并验证 Java 运行时…");QStringList roots{QCoreApplication::applicationDirPath(),m_directory->text()};auto *watcher=new QFutureWatcher<QList<JavaRuntime>>(this);connect(watcher,&QFutureWatcher<QList<JavaRuntime>>::finished,this,[this,watcher,target]{m_runtimes=watcher->result();watcher->deleteLater();m_javaScanning=false;const auto recommended=JavaDiscovery::recommend(m_runtimes,m_versions->currentText(),m_core);if(!target){if(!recommended.path.isEmpty()&&(m_java->text()=="java"||m_java->text().isEmpty()))m_java->setText(recommended.path);message(QString("已验证 %1 个 Java 运行时，可点击自动检测查看版本与路径。").arg(m_runtimes.size()));return;}if(m_runtimes.isEmpty()){message("未发现可运行的 Java 8+。可手动选择 Java，或将安装路径加入 JAVA_HOME / PATH。",true);return;}QDialog dialog(this);dialog.setWindowTitle("选择检测到的 Java");dialog.resize(760,380);auto *layout=new QVBoxLayout(&dialog);layout->addWidget(label("已实际运行 Java 并检查版本、架构；优先推荐匹配游戏版本的 64 位 Java。",nullptr,true));auto *list=new QTreeWidget;list->setColumnCount(4);list->setHeaderLabels({"版本 / 架构","发行商","路径","来源"});list->setRootIsDecorated(false);list->header()->setSectionResizeMode(2,QHeaderView::Stretch);for(int i=0;i<m_runtimes.size();++i){const auto &r=m_runtimes[i];auto *item=new QTreeWidgetItem(list,{r.version+" / "+(r.is64Bit?"64 位":"32 位"),r.vendor,r.path,r.source});item->setData(0,Qt::UserRole,i);item->setToolTip(2,r.path);if(r.path==recommended.path)list->setCurrentItem(item);}if(!list->currentItem())list->setCurrentItem(list->topLevelItem(0));layout->addWidget(list);auto *row=new QHBoxLayout;row->addStretch();auto *choose=button("使用此 Java",Ui::Symbol::Check,true);row->addWidget(choose);layout->addLayout(row);connect(choose,&QPushButton::clicked,&dialog,&QDialog::accept);connect(list,&QTreeWidget::itemDoubleClicked,&dialog,&QDialog::accept);if(dialog.exec()==QDialog::Accepted&&list->currentItem())target->setText(m_runtimes[list->currentItem()->data(0,Qt::UserRole).toInt()].path);});watcher->setFuture(QtConcurrent::run([roots]{return JavaDiscovery::discover(roots);}));}
-void MainWindow::autoConfigure(){const auto hardware=AutoConfig::hardware();const QString directory=m_editId.isEmpty()?QString():profile(m_editId).directory;const int mods=directory.isEmpty()?int(m_mods.size()):int(QDir(directory+"/mods").entryList({"*.jar"},QDir::Files).size());QString core=m_core;if(core=="custom"&&!m_editId.isEmpty()){const auto p=profile(m_editId);core=p.modLoader.isEmpty()?p.pluginApi:p.modLoader;}if(core=="custom"&&!m_customJar->text().isEmpty()){const auto caps=JarInspection::core(m_customJar->text());core=caps.modLoader.isEmpty()?caps.pluginApi:caps.modLoader;}const auto suggestion=AutoConfig::recommend(hardware,core,m_versions->currentText(),mods);m_autoAdvice->setText(suggestion.explanation);QMessageBox box(QMessageBox::Information,"自动配置建议",suggestion.explanation,QMessageBox::NoButton,this);auto *apply=box.addButton("应用推荐配置",QMessageBox::AcceptRole);box.addButton("保留当前配置",QMessageBox::RejectRole);box.exec();if(box.clickedButton()!=apply)return;m_memory->setValue(suggestion.memoryMb);m_players->setValue(suggestion.maxPlayers);m_viewDistance->setValue(suggestion.viewDistance);m_simulationDistance->setValue(suggestion.simulationDistance);const auto java=JavaDiscovery::recommend(m_runtimes,m_versions->currentText(),core);if(!java.path.isEmpty())m_java->setText(java.path);else m_autoAdvice->setText(suggestion.explanation+"\n未发现匹配的 Java，请点击自动检测或手动选择。");checkPort();}
-void MainWindow::editServer(const QString &id){if(m_importing){message("请等待模组 / 插件导入完成。",true);return;}const auto p=profile(id);if(p.id.isEmpty()||m_manager.isRunning(id))return;m_editId=id;m_core=p.core;m_name->setText(p.name);if(m_versions->findText(p.gameVersion)<0)m_versions->addItem(p.gameVersion);m_versions->setCurrentText(p.gameVersion);m_directory->setText(p.directory);m_java->setText(p.javaPath);m_memory->setValue(p.memoryMb);m_port->setValue(p.port);m_players->setValue(p.maxPlayers);m_motd->setText(p.motd);m_onlineMode->setChecked(p.onlineMode);m_viewDistance->setValue(p.viewDistance);m_simulationDistance->setValue(p.simulationDistance);m_iconSource=p.iconPath.isEmpty()?QDir(p.directory).filePath("server-icon.png"):p.iconPath;if(!QFileInfo::exists(m_iconSource))m_iconSource.clear();if(!m_iconSource.isEmpty())m_logoPreview->setPixmap(QPixmap::fromImage(ServerManager::normalizedIcon(m_iconSource)));else m_logoPreview->clear();for(auto *b:m_cores->buttons()){b->setChecked(b->property("coreId")==p.core);b->setEnabled(false);}m_versions->setEnabled(false);m_directory->setReadOnly(true);m_refresh->setEnabled(false);m_eula->hide();m_install->hide();m_saveEdit->show();m_cancelEdit->show();m_editBanner->setText("正在编辑："+p.name+" · 修改保存后下次启动生效");m_editBanner->show();updateCore();showPage(1);checkPort();}
-void MainWindow::resetEditor(){m_editId.clear();m_core="fabric";for(auto *b:m_cores->buttons()){b->setEnabled(true);b->setChecked(b->property("coreId")=="fabric");}m_versions->setEnabled(true);m_directory->setReadOnly(false);m_directory->setText(QDir(m_manager.dataDirectory()).filePath("servers"));m_refresh->setEnabled(true);m_name->setText(QString("服务器%1").arg(m_manager.profiles().size()+1));m_editBanner->hide();m_eula->show();m_eula->setChecked(false);m_install->show();m_saveEdit->hide();m_cancelEdit->hide();m_customJar->clear();m_iconSource.clear();m_logoPreview->clear();updateCore();refreshVersions();}
+void MainWindow::discoverJava(){
+    if(m_javaScanning)return;
+    m_javaScanning=true;
+    for(auto *hint:{m_javaScanHint,m_defaultJavaScanHint})if(hint)hint->setText("正在检测 Java…");
+    const QStringList roots{QCoreApplication::applicationDirPath(),m_directory->text()};
+    auto *watcher=new QFutureWatcher<QList<JavaRuntime>>(this);
+    connect(watcher,&QFutureWatcher<QList<JavaRuntime>>::finished,this,[this,watcher]{
+        const auto scanned=watcher->result();watcher->deleteLater();m_javaScanning=false;
+        QSet<QString> previous;for(const auto &r:m_runtimes)previous.insert(r.path);
+        int fresh=0;for(const auto &r:scanned)if(!previous.contains(r.path))++fresh;
+        m_runtimes=scanned;
+        for(auto *field:{m_java,m_defaultJava})if(field)populateJavaChoices(field,m_runtimes);
+        for(auto *hint:{m_javaScanHint,m_defaultJavaScanHint})if(hint)hint->setText(QString("检测到 %1 个新 JDK · 共 %2 个 Java 环境").arg(fresh).arg(m_runtimes.size()));
+    });
+    watcher->setFuture(QtConcurrent::run([roots]{return JavaDiscovery::discover(roots);}));
+}
+QString MainWindow::selectedJava() const {
+    const auto manual=m_java->currentData().toString();if(!manual.isEmpty())return manual;
+    const auto profileBeingEdited=profile(m_editId);
+    const auto loader=profileBeingEdited.modLoader.isEmpty()?m_core:profileBeingEdited.modLoader;
+    const auto recommended=JavaDiscovery::recommend(m_runtimes,m_versions->currentText(),loader);
+    return recommended.path.isEmpty()?QStringLiteral("java"):recommended.path;
+}
+void MainWindow::autoConfigure(){const auto hardware=AutoConfig::hardware();const QString directory=m_editId.isEmpty()?QString():profile(m_editId).directory;const int mods=directory.isEmpty()?int(m_mods.size()):int(QDir(directory+"/mods").entryList({"*.jar"},QDir::Files).size());QString core=m_core;if(core=="custom"&&!m_editId.isEmpty()){const auto p=profile(m_editId);core=p.modLoader.isEmpty()?p.pluginApi:p.modLoader;}if(core=="custom"&&!m_customJar->text().isEmpty()){const auto caps=JarInspection::core(m_customJar->text());core=caps.modLoader.isEmpty()?caps.pluginApi:caps.modLoader;}const auto suggestion=AutoConfig::recommend(hardware,core,m_versions->currentText(),mods);m_autoAdvice->setText(suggestion.explanation);QMessageBox box(QMessageBox::Information,"自动配置建议",suggestion.explanation,QMessageBox::NoButton,this);auto *apply=box.addButton("应用推荐配置",QMessageBox::AcceptRole);box.addButton("保留当前配置",QMessageBox::RejectRole);box.exec();if(box.clickedButton()!=apply)return;m_memory->setValue(suggestion.memoryMb);m_players->setValue(suggestion.maxPlayers);m_viewDistance->setValue(suggestion.viewDistance);m_simulationDistance->setValue(suggestion.simulationDistance);setJavaChoice(m_java,{});if(JavaDiscovery::recommend(m_runtimes,m_versions->currentText(),core,ModScanner::minimumJava(m_mods)).path.isEmpty()) m_autoAdvice->setText(suggestion.explanation+"\n未发现匹配的 Java，请点击自动检测或手动选择。");checkPort();}
+void MainWindow::editServer(const QString &id){if(m_importing){message("请等待模组 / 插件导入完成。",true);return;}const auto p=profile(id);if(p.id.isEmpty()||m_manager.isRunning(id))return;m_editId=id;m_core=p.core;m_name->setText(p.name);if(m_versions->findText(p.gameVersion)<0)m_versions->addItem(p.gameVersion);m_versions->setCurrentText(p.gameVersion);m_directory->setText(p.directory);setJavaChoice(m_java,p.javaAutomatic?QString():p.javaPath);m_memory->setValue(p.memoryMb);m_port->setValue(p.port);m_players->setValue(p.maxPlayers);m_motd->setText(p.motd);m_onlineMode->setChecked(p.onlineMode);m_viewDistance->setValue(p.viewDistance);m_simulationDistance->setValue(p.simulationDistance);m_iconSource=p.iconPath.isEmpty()?QDir(p.directory).filePath("server-icon.png"):p.iconPath;if(!QFileInfo::exists(m_iconSource))m_iconSource.clear();if(!m_iconSource.isEmpty())m_logoPreview->setPixmap(QPixmap::fromImage(ServerManager::normalizedIcon(m_iconSource)));else m_logoPreview->clear();for(auto *b:m_cores->buttons()){b->setChecked(b->property("coreId")==p.core);b->setEnabled(false);}m_versions->setEnabled(false);m_directory->setReadOnly(true);m_refresh->setEnabled(false);m_eula->hide();m_install->hide();m_saveEdit->show();m_cancelEdit->show();m_editBanner->setText("正在编辑："+p.name+" · 修改保存后下次启动生效");m_editBanner->show();updateCore();showPage(1);checkPort();}
+void MainWindow::resetEditor(){m_editId.clear();setJavaChoice(m_java,QSettings().value("java/path").toString());m_core="fabric";for(auto *b:m_cores->buttons()){b->setEnabled(true);b->setChecked(b->property("coreId")=="fabric");}m_versions->setEnabled(true);m_directory->setReadOnly(false);m_directory->setText(QDir(m_manager.dataDirectory()).filePath("servers"));m_refresh->setEnabled(true);m_name->setText(QString("服务器%1").arg(m_manager.profiles().size()+1));m_editBanner->hide();m_eula->show();m_eula->setChecked(false);m_install->show();m_saveEdit->hide();m_cancelEdit->hide();m_customJar->clear();m_iconSource.clear();m_logoPreview->clear();updateCore();refreshVersions();}
 void MainWindow::pollServer(){if(!m_serverQuery||m_serverQuery->busy()||!m_consoleTarget||m_pages->currentIndex()!=3)return;const auto p=profile(selectedConsoleId());if(p.id.isEmpty()){m_liveState->setText("请选择服务器");return;}m_queryId=p.id;m_liveState->setText("正在查询实际服务端…");m_serverQuery->query("127.0.0.1",quint16(p.port));if(m_manager.isRunning(p.id)&&!m_onlinePlayers->property("queryComplete").toBool())m_manager.sendCommand(p.id,"list");}
 void MainWindow::displayStatus(const ServerStatus &status){const auto p=profile(selectedConsoleId());m_playerCounts[p.id]=status.online?status.onlinePlayers:-1;if(m_serverTable)updateProfiles();if(!status.online){m_liveState->setText(m_manager.isRunning(p.id)?"进程运行中 · 状态暂不可用":"离线 / 未响应");m_liveMotd->setText(status.error);m_liveIcon->clear();if(!m_manager.isRunning(p.id)||!m_onlinePlayers->property("authoritative").toBool())m_onlinePlayers->clear();m_onlinePlayers->setProperty("queryComplete",false);if(!m_onlinePlayers->property("authoritative").toBool())m_playerSource->setText("未获得实际在线名单");return;}m_liveState->setText(QString("在线 · %1 / %2 位玩家 · %3").arg(status.onlinePlayers).arg(status.maxPlayers).arg(status.version));m_liveMotd->setText(status.motd);QImage icon;if(status.iconPng.size()<512*1024)icon.loadFromData(status.iconPng,"PNG");if(!icon.isNull()&&icon.size()==QSize(64,64))m_liveIcon->setPixmap(QPixmap::fromImage(icon));else m_liveIcon->clear();m_onlinePlayers->setProperty("queryComplete",status.completePlayers);if(status.completePlayers){m_onlinePlayers->clear();m_onlinePlayers->addItems(status.players);m_onlinePlayers->setProperty("authoritative",true);m_playerSource->setText(QString("%1 · %2 人").arg(status.playerSource).arg(status.players.size()));}else if(!m_onlinePlayers->property("authoritative").toBool()){m_onlinePlayers->clear();m_onlinePlayers->addItems(status.players);m_playerSource->setText("SLP 返回的玩家样本，可能不完整；等待 Query / list 响应");}}

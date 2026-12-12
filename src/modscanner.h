@@ -10,6 +10,7 @@ struct ModInfo {
     QString path;
     QString fileName;
     QString name;
+    QString description;
     QString id;
     QString version;
     QString loader;
@@ -27,6 +28,7 @@ class ModScanner {
 public:
     static ModInfo scan(const QString &path);
     static QList<ModInfo> scanFiles(const QStringList &paths);
+    static int minimumJava(const QList<ModInfo> &mods);
     static QString sideName(ModSide side);
     static bool canImport(const ModInfo &mod, const QString &core);
     static QString compatibilityWarning(const ModInfo &mod, const QString &core);

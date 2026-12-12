@@ -2,6 +2,7 @@
 #include "startupanimation.h"
 #include "brandlogo.h"
 #include "widgets.h"
+#include "desktopsettings.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
@@ -22,10 +23,12 @@ int main(int argc,char **argv){
     QApplication app(argc,argv);
     QFontDatabase::addApplicationFont(":/assets/fonts/NotoSans.ttf");
     QFontDatabase::addApplicationFont(":/assets/fonts/NotoSansSC-VF.ttf");
+    QFontDatabase::addApplicationFont(":/assets/fonts/SourceHanSansCN-VF.ttf");
     QFont font;font.setFamilies({"Noto Sans","Noto Sans SC"});font.setPixelSize(13);app.setFont(font);
     app.setOrganizationName("shenshui6");app.setOrganizationDomain("shenshui6.io");app.setApplicationName("LetsPlayMC");app.setApplicationVersion(QStringLiteral(LETSPLAYMC_VERSION));
     QCommandLineParser parser;parser.setApplicationDescription("LetsPlayMC · Minecraft 开服助手 by shenshui6");parser.addHelpOption();parser.addVersionOption();
-    parser.addOption({"offline","不自动查询网络版本"});parser.addOption({"screenshot","渲染指定页面后保存 PNG 并退出（用于 UI 验证）","path"});parser.addOption({"page","初始页面：home/create/mods/console/settings/about","page","home"});parser.addOption({"dark","使用深色主题"});
+    parser.addOption({"offline","不自动查询网络版本"});parser.addOption({"screenshot","渲染指定页面后保存 PNG 并退出（用于 UI 验证）","path"});parser.addOption({"page","初始页面：home/create/mods/console/settings/about/servers/downloads","page","home"});parser.addOption({"dark","使用深色主题"});
+    parser.addOption({"background","登录时从后台启动"});
     parser.addOption({"scroll-bottom","截图时滚动到当前页面底部"});
     parser.addOption({"scroll-to","截图时滚动到指定控件","objectName"});
     parser.addOption({"no-animation","跳过启动动画"});
@@ -43,16 +46,18 @@ int main(int argc,char **argv){
         instanceLock=std::make_unique<QLockFile>(data+"/instance.lock");
         if(!instanceLock->tryLock(0)){QMessageBox::information(nullptr,"LetsPlayMC","另一个开服助手已在运行，请切换至已有窗口。");return 0;}
     }
-    app.setStyle(new Ui::NaiveUIStyle);
+    app.setStyle(new Ui::LauncherStyle);
     if(capture&&parser.isSet("splash-frame")){
         StartupAnimation preview(parser.isSet("dark"));preview.setPreviewTime(parser.value("splash-frame").toInt());preview.show();
         QTimer::singleShot(80,&app,[&]{const auto path=QFileInfo(parser.value("screenshot")).absoluteFilePath();QDir().mkpath(QFileInfo(path).absolutePath());app.exit(preview.grab().save(path)?0:1);});return app.exec();
     }
     MainWindow window(parser.isSet("offline")||capture);
-    const QStringList pages={"home","create","mods","console","settings","about","servers"};const int index=pages.indexOf(parser.value("page"));if(index>=0)window.showPage(index);
+    const QStringList pages={"home","create","mods","console","settings","about","servers","properties","tunnel","downloads"};const int index=pages.indexOf(parser.value("page"));if(index>=0)window.showPage(index);
     if(parser.isSet("dark"))window.setDarkTheme(true);else if(capture)window.setDarkTheme(false);
     StartupAnimation startup(QSettings().value("ui/dark",false).toBool()||parser.isSet("dark"));
-    if(recording||(!capture&&!parser.isSet("no-animation")&&QSettings().value("ui/startupAnimation",true).toBool())){
+    if(!capture&&parser.isSet("background")){
+        if(!window.minimizeToTray())window.showMinimized();
+    }else if(recording||(!capture&&!parser.isSet("no-animation")&&QSettings().value("ui/startupAnimation",true).toBool())){
         const auto *screen=QGuiApplication::screenAt(QCursor::pos());if(!screen)screen=QGuiApplication::primaryScreen();if(screen)window.move(screen->availableGeometry().center()-window.rect().center());
         QObject::connect(&startup,&StartupAnimation::revealRequested,&window,[&](const QPoint &origin){StartupAnimation::revealWindow(&window,origin);});startup.start();
     }else window.show();

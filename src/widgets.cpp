@@ -7,8 +7,8 @@
 #include <cmath>
 
 namespace Ui {
-NaiveUIStyle::NaiveUIStyle():QProxyStyle("Fusion") { setObjectName("NaiveUIStyle"); }
-int NaiveUIStyle::pixelMetric(PixelMetric metric,const QStyleOption *option,const QWidget *widget) const {
+LauncherStyle::LauncherStyle():QProxyStyle("Fusion") { setObjectName("LauncherStyle"); }
+int LauncherStyle::pixelMetric(PixelMetric metric,const QStyleOption *option,const QWidget *widget) const {
     switch(metric){
     case PM_ButtonMargin:return 10;
     case PM_DefaultFrameWidth:return 1;
@@ -31,6 +31,12 @@ QIcon icon(Symbol s, const QColor &color, int size) {
         p.drawPolyline(QPolygonF{{3,10},{12,3},{21,10}});
         p.drawPolyline(QPolygonF{{5,9},{5,21},{10,21},{10,14},{14,14},{14,21},{19,21},{19,9}}); break;
     case Symbol::Plus: line(12,5,12,19); line(5,12,19,12); break;
+    case Symbol::SidebarCollapse:
+    case Symbol::SidebarExpand:
+        line(3,6,11,6);line(3,12,11,12);line(3,18,11,18);
+        if(s==Symbol::SidebarCollapse)p.drawPolyline(QPolygonF{{20,7},{15,12},{20,17}});
+        else p.drawPolyline(QPolygonF{{15,7},{20,12},{15,17}});
+        break;
     case Symbol::Mods:
         p.drawRoundedRect(QRectF(3,3,7,7),1.5,1.5);p.drawRoundedRect(QRectF(14,3,7,7),1.5,1.5);
         p.drawRoundedRect(QRectF(3,14,7,7),1.5,1.5);p.drawRoundedRect(QRectF(14,14,7,7),1.5,1.5); break;
@@ -66,8 +72,8 @@ QFrame *card(QWidget *parent) { auto *f=new QFrame(parent);f->setObjectName("car
 Surface::Surface(QWidget *parent):QWidget(parent) {setAttribute(Qt::WA_StyledBackground,false);}
 void Surface::paintEvent(QPaintEvent *) {
     QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(dark?QColor("#343d50"):QColor("#dce5f2"),1));
-    p.setBrush(dark?QColor("#151c29"):QColor("#f5f7fb"));
+    p.setPen(QPen(dark?QColor("#373a40"):QColor("#e4e7eb"),1));
+    p.setBrush(dark?QColor("#17191c"):QColor("#f5f6f8"));
     p.drawRoundedRect(rect().adjusted(0,0,-1,-1),14,14);
 }
 Hero::Hero(QWidget *parent):QWidget(parent) {setFixedHeight(214);setMinimumWidth(400);}
@@ -98,16 +104,16 @@ void Hero::paintEvent(QPaintEvent *) {
 }
 
 QString styleSheet(bool dark, const QString &accentColor) {
-    const QString bg=dark?"#18181c":"#f5f7f9", panel=dark?"#242428":"#ffffff", text=dark?"#e0e0e6":"#333639",
-        sub=dark?"#9a9aa1":"#626970", border=dark?"#333338":"#efeff5", input=dark?"#1e1e22":"#ffffff",
-        hover=dark?"#303036":"#f0f0f5";
+    const QString bg=dark?"#191b1f":"#f5f6f8", panel=dark?"#23262b":"#ffffff", text=dark?"#eff1f5":"#202329",
+        sub=dark?"#aeb7c5":"#596575", border=dark?"#383d45":"#e8ebf0", input=dark?"#1c1f24":"#ffffff",
+        hover=dark?"#2e343d":"#f4f6f9";
     const QColor blue(accentColor);
     const QColor darkInk("#202124"), lightInk("#ffffff");
     auto luminance=[](QColor c){auto channel=[](double v){v/=255.0;return v<=0.04045?v/12.92:std::pow((v+0.055)/1.055,2.4);};return 0.2126*channel(c.red())+0.7152*channel(c.green())+0.0722*channel(c.blue());};
     auto contrast=[&](const QColor &a,const QColor &b){const double x=luminance(a),y=luminance(b);return (qMax(x,y)+0.05)/(qMin(x,y)+0.05);};
     auto readableInk=[&](const QColor &background){return contrast(background,darkInk)>=contrast(background,lightInk)?darkInk:lightInk;};
-    const QColor softColor=dark?blue.darker(260):blue.lighter(185);
-    const QColor surface=dark?QColor("#242428"):QColor("#ffffff");
+    const QColor softColor=dark?blue.darker(260):QColor::fromRgbF(0.87+blue.redF()*0.13,0.87+blue.greenF()*0.13,0.87+blue.blueF()*0.13);
+    const QColor surface(panel);
     const QString primaryText=readableInk(blue).name();
     const QString softText=readableInk(softColor).name();
     const QString accentSurfaceText=contrast(blue,surface)>=4.5?blue.name():(dark?text:QString("#333639"));
@@ -115,11 +121,16 @@ QString styleSheet(bool dark, const QString &accentColor) {
     const QString accentSoft=softColor.name();
     const QString accent=blue.name();
     return QString(R"(
-        QWidget { color:%1; font-family:"Noto Sans","Noto Sans SC",sans-serif; font-size:13px; }
+        QWidget { color:%1; }
         QMainWindow { background:transparent; }
-        QWidget#sidebar { background:%2; border-top-left-radius:8px; border-bottom-left-radius:8px; border-right:1px solid %4; }
-        QWidget#titlebar, QStackedWidget, QScrollArea, QScrollArea>QWidget>QWidget { background:transparent; border:none; }
+        QWidget#sidebar { background:%2; border-bottom-left-radius:8px; border-right:1px solid %4; }
+        QWidget#titlebar { background:%2; border-top-left-radius:8px; border-top-right-radius:8px; border-bottom:1px solid %4; }
+        QStackedWidget, QScrollArea, QScrollArea>QWidget>QWidget { background:transparent; border:none; }
+        QLabel#appBrand { font-weight:700; font-size:15px; }
         QFrame#card { background:%2; border:1px solid %4; border-radius:7px; }
+        QFrame#dashboardBanner { background:%15; border:1px solid %4; border-radius:8px; }
+        QLabel#metricValue { font-size:23px; font-weight:700; }
+        QLabel#marketSearchTitle { font-size:15px; font-weight:600; }
         QTableWidget { background:%2; alternate-background-color:%7; border:1px solid %4; border-radius:9px; outline:none; selection-background-color:%11; gridline-color:transparent; }
         QTableWidget::item { padding:11px 10px; border:none; border-bottom:1px solid %4; }
         QTableWidget::item:selected { background:%11; color:%1; }
@@ -131,13 +142,14 @@ QString styleSheet(bool dark, const QString &accentColor) {
         QListWidget#serverCoreFilters::item:selected { background:%11; color:%13; font-weight:600; }
         QLabel { background:transparent; border:none; }
         QLabel[muted="true"] { color:%3; }
-        QLabel#heading { font-size:25px; font-weight:600; }
+        QLabel#heading { font-size:22px; font-weight:600; }
         QLabel#section { font-size:15px; font-weight:600; }
-        QLabel#eyebrow { color:%12; font-size:11px; font-weight:600; letter-spacing:2px; }
+        QLabel#eyebrow { color:%12; font-size:11px; font-weight:600; }
         QLabel#accentIntroMark { color:%12; font-size:38px; }
         QLabel#eulaLink, QLabel#eulaLink a { color:%12; }
         QLabel#badge { background:%11; color:%13; border-radius:5px; padding:4px 8px; font-size:11px; }
         QLabel#notice { background:%5; color:%3; border:1px solid %4; border-radius:8px; padding:12px; }
+        QLabel#tunnelMismatchWarning { color:%14; font-weight:600; }
         QPushButton { background:%2; border:1px solid %4; border-radius:6px; padding:9px 14px; font-weight:500; }
         QPushButton:hover { background:%5; border-color:%6; }
         QPushButton:pressed { background:%4; }
@@ -146,9 +158,10 @@ QString styleSheet(bool dark, const QString &accentColor) {
         QPushButton[primary="true"]:hover { background:%11; border-color:%10; color:%13; }
         QPushButton[primary="true"]:disabled { background:%4; border-color:%4; color:%3; }
         QPushButton[danger="true"] { color:#df727b; }
-        QPushButton#nav { background:transparent; border:none; text-align:left; padding:13px 17px; border-radius:7px; font-size:14px; }
-        QPushButton#nav:checked { background:%11; color:%13; font-weight:600; }
+        QPushButton#nav { background:transparent; border:none; text-align:left; padding:9px 11px; border-radius:5px; font-size:14px; }
         QPushButton#nav:hover { background:%5; }
+        QPushButton#nav:checked { background:%11; color:%12; font-weight:600; }
+        QPushButton#nav[compact="true"] { text-align:center; padding:9px 0; }
         QPushButton#windowButton { background:transparent; border:none; border-radius:5px; padding:4px; }
         QPushButton#windowButton:hover { background:%4; }
         QPushButton#closeButton { background:transparent; border:none; border-radius:5px; padding:4px; }
@@ -187,6 +200,6 @@ QString styleSheet(bool dark, const QString &accentColor) {
         QMenu::item { padding:8px 20px; }
         QMenu::item:selected { background:%5; }
         QMessageBox,QDialog { background:%8; }
-    )").arg(text,panel,sub,border,hover,accent,input,bg).arg(primaryText,accentHover,accentSoft,accentSurfaceText,softText);
+    )").arg(text,panel,sub,border,hover,accent,input,bg).arg(primaryText,accentHover,accentSoft,accentSurfaceText,softText,dark?"#ffbf78":"#984400",dark?"#233e54":"#dff1ff");
 }
 }

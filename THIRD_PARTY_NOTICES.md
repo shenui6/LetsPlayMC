@@ -16,9 +16,9 @@ Windows 构建动态链接 Qt，不静态封装第三方依赖。用户可以用
 
 Minecraft 服务端、Fabric、Forge、NeoForge、Paper、Purpur、Leaf 与用户导入的 Mod/插件由各自项目许可，不包含在本项目 MIT 授权范围内。它们只在用户操作后从相应上游下载。Minecraft 使用受 [Minecraft EULA](https://aka.ms/MinecraftEULA) 约束。
 
-界面仅参考 PCL 的导航和卡片布局习惯，没有包含 PCL 的源码、图标、背景或标识。程序中的立方体图标与场景均由本项目代码独立绘制。
+界面布局参考 [PassNAT 控制面板](https://dashboard.passnat.com/dashboard)，由本项目使用 Qt Widgets 实现。SakuraFRP 接口参考 [官方 OpenAPI 定义](https://github.com/natfrp/api)。
 
-字体原始许可位于 `assets/fonts/OFL-NotoSans.txt` 与 `OFL-NotoSansSC.txt`，打包时复制到 `third-party-licenses`。Java 发现参考 PCL2 公开设计思路，检测代码独立实现，没有引入 PCL2 源码。
+Noto Sans、Noto Sans SC 和思源黑体的 OFL 许可位于 `assets/fonts/`，打包时随应用分发。Java 发现参考 PCL2 公开设计思路，检测代码独立实现。
 
 
 ## FRP / FRPC

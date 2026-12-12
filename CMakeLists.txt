@@ -9,6 +9,16 @@ endif()
 set(LETSPLAYMC_BASE_VERSION "${CMAKE_MATCH_1}")
 project(LetsPlayMC VERSION ${LETSPLAYMC_BASE_VERSION} LANGUAGES CXX)
 
+# A fork PR runs in the upstream repository's Actions context; exclude PR events.
+set(LETSPLAYMC_OFFICIAL_BUILD 0)
+string(TOLOWER "$ENV{GITHUB_REPOSITORY}" _letsplay_ci_repository)
+if("$ENV{GITHUB_ACTIONS}" STREQUAL "true"
+    AND "$ENV{GITHUB_SERVER_URL}" STREQUAL "https://github.com"
+    AND _letsplay_ci_repository STREQUAL "shenui6/letsplaymc"
+    AND "$ENV{GITHUB_EVENT_NAME}" MATCHES "^(push|workflow_dispatch)$")
+    set(LETSPLAYMC_OFFICIAL_BUILD 1)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -43,18 +53,25 @@ add_library(letsplay_core STATIC
     src/autoconfig.cpp src/autoconfig.h
     src/serverquery.cpp src/serverquery.h
     src/extensioncheck.cpp src/extensioncheck.h
-    src/updater.cpp src/updater.h)
+    src/updater.cpp src/updater.h
+    src/marketplace.cpp src/marketplace.h
+    src/frptunnel.cpp src/frptunnel.h
+    src/desktopsettings.cpp src/desktopsettings.h
+    src/systemusage.cpp src/systemusage.h)
 target_include_directories(letsplay_core PUBLIC src)
 target_compile_definitions(letsplay_core PUBLIC LETSPLAYMC_VERSION="${LETSPLAYMC_VERSION}")
 target_link_libraries(letsplay_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent
     LibArchive::LibArchive tomlplusplus::tomlplusplus ${LETSPLAY_YAML_TARGET})
 if(WIN32)
-    target_link_libraries(letsplay_core PUBLIC iphlpapi ws2_32)
+    target_link_libraries(letsplay_core PUBLIC iphlpapi ws2_32 pdh)
+elseif(APPLE)
+    target_link_libraries(letsplay_core PUBLIC "-framework IOKit" "-framework CoreFoundation")
 endif()
 
 qt_add_executable(LetsPlayMC WIN32 MACOSX_BUNDLE
     src/main.cpp src/mainwindow.cpp src/mainwindow.h
     src/widgets.cpp src/widgets.h src/brandlogo.cpp src/brandlogo.h src/startupanimation.cpp src/startupanimation.h assets/resources.qrc)
+target_compile_definitions(LetsPlayMC PRIVATE LETSPLAYMC_OFFICIAL_BUILD=${LETSPLAYMC_OFFICIAL_BUILD})
 target_link_libraries(LetsPlayMC PRIVATE letsplay_core Qt6::Widgets)
 if(WIN32)
     enable_language(RC)
@@ -84,7 +101,7 @@ include(GNUInstallDirs)
 install(TARGETS LetsPlayMC BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/LetsPlayMC)
 install(FILES assets/FRP-LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/LetsPlayMC/third-party-licenses RENAME FRP-LICENSE.txt)
-install(FILES assets/fonts/OFL-NotoSans.txt assets/fonts/OFL-NotoSansSC.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/LetsPlayMC/third-party-licenses)
+install(FILES assets/fonts/OFL-NotoSans.txt assets/fonts/OFL-NotoSansSC.txt assets/fonts/OFL-SourceHanSans.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/LetsPlayMC/third-party-licenses)
 if(UNIX AND NOT APPLE)
     install(FILES packaging/io.shenshui6.LetsPlayMC.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     install(FILES assets/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps RENAME io.shenshui6.LetsPlayMC.svg)
@@ -108,6 +125,7 @@ if(BUILD_TESTING)
     qt_add_executable(ui_tests tests/ui_tests.cpp src/mainwindow.cpp src/mainwindow.h
         src/widgets.cpp src/widgets.h src/brandlogo.cpp src/brandlogo.h
         src/startupanimation.cpp src/startupanimation.h assets/resources.qrc)
+    target_compile_definitions(ui_tests PRIVATE LETSPLAYMC_OFFICIAL_BUILD=${LETSPLAYMC_OFFICIAL_BUILD})
     target_link_libraries(ui_tests PRIVATE letsplay_core Qt6::Widgets Qt6::Test)
     add_test(NAME ui COMMAND ui_tests)
     set_tests_properties(ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

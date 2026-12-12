@@ -5,12 +5,12 @@
 #include <QProxyStyle>
 
 namespace Ui {
-class NaiveUIStyle final : public QProxyStyle {
+class LauncherStyle final : public QProxyStyle {
 public:
-    NaiveUIStyle();
+    LauncherStyle();
     int pixelMetric(PixelMetric metric, const QStyleOption *option = nullptr, const QWidget *widget = nullptr) const override;
 };
-enum class Symbol { Cube, Home, Plus, Mods, Console, Settings, Info, Sun, Moon, Arrow,
+enum class Symbol { Cube, Home, Plus, Mods, Console, Settings, Info, Sun, Moon, Arrow, SidebarCollapse, SidebarExpand,
                     Folder, Play, Stop, Refresh, Check, Close, Minimize, Maximize,
                     Download, External, Back, Backup, Search };
 QIcon icon(Symbol symbol, const QColor &color, int size = 20);

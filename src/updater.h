@@ -12,6 +12,9 @@ public:
     void checkForUpdates(bool userInitiated = false, bool includeDev = false);
     void downloadAndInstall(const QString &preference, const QStringList &mirrors);
     bool launchVerifiedUpdate(const QString &archivePath, qint64 processId, QString *error = nullptr);
+    bool canApplyUpdate() const;
+    bool inProgress() const { return m_checking || m_downloading; }
+    static int compareVersions(QString a, QString b);
     QString latestVersion() const { return m_version; }
     bool hasUpdate() const { return m_hasUpdate; }
 signals:
@@ -37,5 +40,5 @@ private:
     QJsonObject m_release;
     QString m_version, m_assetUrl, m_sha256, m_preference;
     QStringList m_mirrors, m_assetSources;
-    bool m_hasUpdate=false, m_userInitiated=false, m_includeDev=false;
+    bool m_hasUpdate=false, m_userInitiated=false, m_includeDev=false, m_checking=false, m_downloading=false;
 };

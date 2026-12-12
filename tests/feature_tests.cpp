@@ -4,6 +4,8 @@
 #include "jarinspection.h"
 #include "extensioncheck.h"
 #include "serverquery.h"
+#include "frptunnel.h"
+#include "updater.h"
 #include <QtTest>
 #include <QCoreApplication>
 #include <QTemporaryDir>
@@ -25,6 +27,43 @@ class FeatureTests:public QObject {
     Q_OBJECT
 private slots:
     void initTestCase(){QStandardPaths::setTestModeEnabled(true);qRegisterMetaType<ServerStatus>();}
+    void updateVersionsFollowReleasePrecedence(){
+        QVERIFY(Updater::compareVersions("v1.2.3", "v1.2.3-dev.20261212")>0);
+        QVERIFY(Updater::compareVersions("v1.2.4-dev.2", "v1.2.3")>0);
+        QVERIFY(Updater::compareVersions("v1.2.4-dev.10", "v1.2.4-dev.2")>0);
+        QCOMPARE(Updater::compareVersions("v1.2.3+local", "1.2.3+official"),0);
+    }
+    void frpUsesRemoteNodeRules(){
+        QJsonObject node{{"id",42},{"status",200},{"group","normal;vip"},{"needRealname",true},
+                         {"allowPort","(50000, 60000)"},{"protocolSupport",QJsonObject{{"tcp",true}}}};
+        QJsonObject account{{"group","normal"},{"realname",true}};
+        const auto rules=Frp::openNode(node,account);
+        QVERIFY(rules.usable);QVERIFY(rules.restricted);QCOMPARE(rules.firstPort,50000);QCOMPARE(rules.lastPort,60000);
+        account["realname"]=false;QVERIFY(!Frp::openNode(node,account).usable);
+        account["realname"]=true;account["group"]="unlisted";QVERIFY(!Frp::openNode(node,account).usable);
+        account["group"]="vip";node["allowPort"]="(0, 65536)";QVERIFY(!Frp::openNode(node,account).usable);
+        QJsonObject sakura{{"id",8},{"name","game"},{"vip",1},{"flag",(1<<2)|(1<<11)}};
+        QJsonObject user{{"group",QJsonObject{{"level",1}}}};
+        QVERIFY(Frp::sakuraGameNode(sakura,user));sakura["vip"]=2;QVERIFY(!Frp::sakuraGameNode(sakura,user));
+        sakura["vip"]=1;sakura["flag"]=(1<<2);QVERIFY(!Frp::sakuraGameNode(sakura,user));
+        sakura["name"]="多线游戏";QVERIFY(Frp::sakuraGameNode(sakura,user));
+    }
+    void frpReadsServiceProviderExports(){
+        QTemporaryDir directory;QVERIFY(directory.isValid());
+        const QList<QPair<QString,QByteArray>> samples{
+            {"legacy.ini","[common]\nserver_addr = node.test\n[mc]\ntype = tcp\nlocal_port = 25565\nremote_port = 50000\n"},
+            {"modern.toml","serverAddr = 'node.test'\n[[proxies]]\nname = 'mc'\ntype = 'tcp'\nlocalPort = 25565\nremotePort = 50000\n"},
+            {"modern.yaml","serverAddr: node.test\nproxies:\n  - {name: mc, type: tcp, localPort: 25565, remotePort: 50000}\n"},
+            {"modern.json",R"({"serverAddr":"node.test","proxies":[{"name":"mc","type":"tcp","localPort":25565,"remotePort":50000}]})"}};
+        for(const auto &[name,text]:samples){
+            QFile file(directory.filePath(name));QVERIFY(file.open(QIODevice::WriteOnly));QCOMPARE(file.write(text),text.size());file.close();
+            QByteArray fingerprint;const auto result=Frp::loadConfig(file.fileName(),&fingerprint);
+            QVERIFY2(result.valid(),qPrintable(name));QVERIFY(result.matches(25565));QVERIFY(!result.matches(25566));
+            QCOMPARE(result.publicPort,50000);QCOMPARE(result.publicHost,QString("node.test"));QCOMPARE(fingerprint.size(),32);
+        }
+        QFile invalid(directory.filePath("multiple.ini"));QVERIFY(invalid.open(QIODevice::WriteOnly));invalid.write(samples.front().second+"[second]\ntype = udp\nlocal_port = 25566\n");invalid.close();
+        QVERIFY(!Frp::loadConfig(invalid.fileName()).valid());
+    }
     void realPortOccupancyIdentifiesTheProcess(){QTcpServer listener;QVERIFY(listener.listen(QHostAddress::AnyIPv4,0));const auto port=listener.serverPort();const auto busy=PortInspector::check(port);QCOMPARE(busy.state,PortStatus::Occupied);QVERIFY(busy.message.contains("端口已被"));QVERIFY2(busy.owner.contains(QString::number(QCoreApplication::applicationPid())),qPrintable(busy.owner));listener.close();const auto free=PortInspector::check(port);QCOMPARE(free.state,PortStatus::Available);QCOMPARE(free.message,QString("端口可被使用"));}
     void javaIsExecutedAndArchitectureValidated(){const auto runtime=JavaDiscovery::inspect(QCoreApplication::applicationFilePath(),"fixture");QCOMPARE(runtime.major,21);QCOMPARE(runtime.version,QString("21.0.5"));QVERIFY(runtime.is64Bit);QCOMPARE(runtime.architecture,QString("amd64"));QCOMPARE(runtime.vendor,QString("Fixture Vendor"));QVERIFY(!runtime.path.isEmpty());QVERIFY(JavaDiscovery::inspect("/this/runtime/does/not/exist").path.isEmpty());}
     void queryUdpPortMustAlsoBeAvailable(){QUdpSocket listener;QVERIFY(listener.bind(QHostAddress::AnyIPv4,0,QUdpSocket::DontShareAddress));const auto port=listener.localPort();const auto busy=PortInspector::check(port);QCOMPARE(busy.state,PortStatus::Occupied);QVERIFY(busy.owner.contains(QString::number(QCoreApplication::applicationPid())));listener.close();QCOMPARE(PortInspector::check(port).state,PortStatus::Available);}

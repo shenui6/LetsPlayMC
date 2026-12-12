@@ -45,7 +45,7 @@ if (Test-Path -LiteralPath $buildLicenses) {
         Copy-Item -LiteralPath $_.FullName -Destination $licenseDir -Recurse -Force
     }
 }
-Copy-Item -LiteralPath (Join-Path $workspace 'assets/fonts/OFL-NotoSans.txt'),(Join-Path $workspace 'assets/fonts/OFL-NotoSansSC.txt') -Destination $licenseDir
+Copy-Item -LiteralPath (Join-Path $workspace 'assets/fonts/OFL-NotoSans.txt'),(Join-Path $workspace 'assets/fonts/OFL-NotoSansSC.txt'),(Join-Path $workspace 'assets/fonts/OFL-SourceHanSans.txt') -Destination $licenseDir
 $prefix = Split-Path $QtBin -Parent
 $upstreamLicenses = Join-Path $prefix 'share/licenses'
 if (Test-Path -LiteralPath $upstreamLicenses) {

@@ -8,6 +8,7 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QSaveFile>
+#include <QTemporaryDir>
 #include <QCoreApplication>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -30,23 +31,46 @@ QNetworkRequest requestFor(const QString &url) {
     return r;
 }
 QString comparable(const QString &version) { return version.startsWith('v') ? version.mid(1) : version; }
-int compareVersion(QString a, QString b) {
-    a=comparable(a).section('-',0,0); b=comparable(b).section('-',0,0);
-    const auto aa=a.split('.'), bb=b.split('.');
-    for(int i=0;i<qMax(aa.size(),bb.size());++i){bool okA=false,okB=false;int x=i<aa.size()?aa[i].toInt(&okA):0;int y=i<bb.size()?bb[i].toInt(&okB):0;if(!okA)x=0;if(!okB)y=0;if(x!=y)return x<y?-1:1;}
-    return 0;
 }
+int Updater::compareVersions(QString a, QString b) {
+    a=comparable(a).section('+',0,0);b=comparable(b).section('+',0,0);
+    auto compareNumber=[](QString left,QString right){
+        while(left.size()>1&&left.startsWith('0'))left.remove(0,1);
+        while(right.size()>1&&right.startsWith('0'))right.remove(0,1);
+        if(left.size()!=right.size())return left.size()<right.size()?-1:1;
+        return QString::compare(left,right,Qt::CaseSensitive);
+    };
+    const auto aa=a.section('-',0,0).split('.'),bb=b.section('-',0,0).split('.');
+    for(int i=0;i<qMax(aa.size(),bb.size());++i){const int result=compareNumber(aa.value(i,"0"),bb.value(i,"0"));if(result)return result;}
+    const auto ap=a.section('-',1),bp=b.section('-',1);
+    if(ap.isEmpty()||bp.isEmpty())return int(ap.isEmpty())-int(bp.isEmpty());
+    const auto pa=ap.split('.'),pb=bp.split('.');
+    static const QRegularExpression digits("^[0-9]+$");
+    for(int i=0;i<qMin(pa.size(),pb.size());++i){
+        const bool na=digits.match(pa[i]).hasMatch(),nb=digits.match(pb[i]).hasMatch();
+        const int result=na&&nb?compareNumber(pa[i],pb[i]):na!=nb?(na?-1:1):QString::compare(pa[i],pb[i],Qt::CaseSensitive);
+        if(result)return result;
+    }
+    return (pa.size()>pb.size())-(pa.size()<pb.size());
 }
-Updater::Updater(QObject *parent):QObject(parent){}
+Updater::Updater(QObject *parent):QObject(parent){
+    connect(this,&Updater::failed,this,[this]{m_checking=m_downloading=false;});
+    connect(this,&Updater::noUpdate,this,[this]{m_checking=false;});
+    connect(this,&Updater::updateReady,this,[this]{m_downloading=false;});
+}
 QString Updater::assetName() const {
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
-    return "Windows-x64-portable.zip";
+    return "Windows-amd64-portable.zip";
+#elif defined(Q_OS_WIN) && defined(Q_PROCESSOR_ARM_64)
+    return "Windows-arm64-portable.zip";
 #elif defined(Q_OS_MACOS) && defined(Q_PROCESSOR_ARM_64)
     return "macOS-arm64-portable.zip";
-#elif defined(Q_OS_MACOS)
-    return "macOS-x86_64-portable.zip";
-#elif defined(Q_OS_LINUX)
-    return "Linux-x86_64-portable.tar.gz";
+#elif defined(Q_OS_MACOS) && defined(Q_PROCESSOR_X86_64)
+    return "macOS-amd64-portable.zip";
+#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64)
+    return "Linux-amd64-portable.tar.gz";
+#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_ARM_64)
+    return "Linux-arm64-portable.tar.gz";
 #else
     return {};
 #endif
@@ -59,7 +83,7 @@ QStringList Updater::sourceUrls(const QString &url,const QString &preference,con
     else {for(const auto &m:list)addMirror(m);result<<url;}
     result.removeDuplicates();return result;
 }
-void Updater::checkForUpdates(bool userInitiated,bool includeDev){m_userInitiated=userInitiated;m_includeDev=includeDev;emit statusChanged(includeDev?"正在检查 GitHub 最新版本（含 dev）…":"正在检查 GitHub 最新稳定版…");fetchRelease();}
+void Updater::checkForUpdates(bool userInitiated,bool includeDev){if(m_checking||m_downloading)return;m_checking=true;m_hasUpdate=false;m_release={};m_userInitiated=userInitiated;m_includeDev=includeDev;emit statusChanged(includeDev?"正在检查 GitHub 最新版本（含 dev）…":"正在检查 GitHub 最新稳定版…");fetchRelease();}
 void Updater::fetchRelease(){
     const QString apiUrl=m_includeDev
         ? "https://api.github.com/repos/shenui6/LetsPlayMC/releases?per_page=50"
@@ -136,15 +160,17 @@ void Updater::fetchWebRelease(){
     });
 }
 void Updater::finishReleaseCheck(){
+    m_checking=false;
     m_version=m_release.value("tag_name").toString();
-    if(m_version.isEmpty()){emit failed("GitHub 返回的版本信息缺少版本号。");return;}
+    static const QRegularExpression versionPattern(R"(^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$)");
+    if(!versionPattern.match(m_version).hasMatch()){emit failed("GitHub 返回的版本号无效。");return;}
     const QString current=QStringLiteral(LETSPLAYMC_VERSION);
-    m_hasUpdate=compareVersion(m_version,current)>0||(m_includeDev&&m_version!=current&&compareVersion(m_version,current)==0);
+    m_hasUpdate=compareVersions(m_version,current)>0;
     if(!m_hasUpdate){emit statusChanged("已是最新版本 v"+current);if(m_userInitiated)emit noUpdate();return;}
     emit statusChanged("发现新版本 v"+comparable(m_version));
     emit updateAvailable(comparable(m_version),m_release.value("body").toString());
 }
-void Updater::downloadAndInstall(const QString &preference,const QStringList &mirrors){if(!m_hasUpdate){emit failed("没有可下载的新版本，请先检查更新。");return;}m_preference=preference;m_mirrors=mirrors;const QString wanted=assetName();if(wanted.isEmpty()){emit failed("当前系统暂不支持自动更新。");return;}for(const auto &v:m_release.value("assets").toArray()){const auto o=v.toObject();if(o.value("name").toString().endsWith(wanted))m_assetUrl=o.value("browser_download_url").toString();}if(m_assetUrl.isEmpty()){emit failed("此版本没有适用于当前系统的便携包："+wanted);return;}fetchChecksums();}
+void Updater::downloadAndInstall(const QString &preference,const QStringList &mirrors){if(m_checking||m_downloading)return;if(!canApplyUpdate()){emit failed("请通过原安装渠道升级当前版本。");return;}if(!m_hasUpdate){emit failed("没有可下载的新版本，请先检查更新。");return;}m_downloading=true;m_assetUrl.clear();m_sha256.clear();m_preference=preference;m_mirrors=mirrors;const QString wanted=assetName();if(wanted.isEmpty()){emit failed("当前系统暂不支持自动更新。");return;}for(const auto &v:m_release.value("assets").toArray()){const auto o=v.toObject();if(o.value("name").toString().endsWith(wanted))m_assetUrl=o.value("browser_download_url").toString();}if(m_assetUrl.isEmpty()){emit failed("此版本没有适用于当前系统的便携包："+wanted);return;}fetchChecksums();}
 void Updater::fetchChecksums(){QString sumsUrl;for(const auto &v:m_release.value("assets").toArray())if(v.toObject().value("name").toString()=="SHA256SUMS.txt")sumsUrl=v.toObject().value("browser_download_url").toString();if(sumsUrl.isEmpty()){emit failed("该 Release 没有 SHA256SUMS.txt，已停止更新以保护现有文件。");return;}fetch(QStringList{sumsUrl},0,[this](QByteArray bytes){const auto lines=QString::fromUtf8(bytes).split('\n');const auto asset=assetName();for(const auto &line:lines){const auto parts=line.trimmed().split(QRegularExpression("\\s+"));if(parts.size()>=2&&QString(parts.last()).remove('*').endsWith(asset)){m_sha256=parts.first().toLower();break;}}if(m_sha256.size()!=64){emit failed("校验文件中没有当前平台文件的 SHA-256。");return;}m_assetSources=sourceUrls(m_assetUrl,m_preference,m_mirrors);rankSources(m_assetSources,[this](QStringList ordered){beginDownload(ordered,0);});},"SHA256 校验文件");}
 void Updater::rankSources(const QStringList &urls,const std::function<void(QStringList)> &done){
     if(!m_preference.startsWith("优先选择最快")||urls.size()<2){done(urls);return;}
@@ -155,30 +181,96 @@ void Updater::rankSources(const QStringList &urls,const std::function<void(QStri
     QTimer::singleShot(7000,this,finish);
 }
 void Updater::fetch(const QStringList &urls,int index,const std::function<void(QByteArray)> &done,const QString &what){if(index>=urls.size()){emit failed("无法下载"+what+"，所有来源均失败。");return;}emit statusChanged("正在获取"+what+QString("（来源 %1/%2）").arg(index+1).arg(urls.size()));auto *reply=m_net.get(requestFor(urls[index]));connect(reply,&QNetworkReply::finished,this,[this,reply,urls,index,done,what]{auto bytes=reply->readAll();const int status=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();const bool ok=reply->error()==QNetworkReply::NoError&&status>=200&&status<300;reply->deleteLater();if(ok){done(bytes);return;}QTimer::singleShot(0,this,[this,urls,index,done,what]{fetch(urls,index+1,done,what);});});}
-void Updater::beginDownload(const QStringList &urls,int index){if(index>=urls.size()){emit failed("更新包从所有下载源均未能成功校验，请稍后重试。");return;}emit statusChanged(QString("正在下载新版本（来源 %1/%2）…").arg(index+1).arg(urls.size()));auto *reply=m_net.get(requestFor(urls[index]));connect(reply,&QNetworkReply::downloadProgress,this,[this](qint64 got,qint64 total){emit downloadProgress(got,total);if(total>0)emit statusChanged(QString("正在下载新版本… %1% ").arg(got*100/total));});connect(reply,&QNetworkReply::finished,this,[this,reply,urls,index]{const auto bytes=reply->readAll();const bool ok=reply->error()==QNetworkReply::NoError&&reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()==200;const auto err=reply->errorString();reply->deleteLater();if(!ok){beginDownload(urls,index+1);return;}const auto hash=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex();if(QString::fromLatin1(hash)!=m_sha256){emit statusChanged("该下载源的校验值不符，切换下一个来源…");beginDownload(urls,index+1);return;}const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/updates";if(!QDir().mkpath(dir)){emit failed("无法创建更新暂存目录。");return;}const QString path=dir+"/LetsPlayMC-"+comparable(m_version)+"-verified."+(assetName().endsWith(".zip")?"zip":"tar.gz");QFile f(path);if(!f.open(QIODevice::WriteOnly)||f.write(bytes)!=bytes.size()){emit failed("无法保存已校验的更新包。");return;}f.close();emit statusChanged("更新包已下载并通过 SHA-256 校验。");emit updateReady(path,comparable(m_version));});}
-bool Updater::launchVerifiedUpdate(const QString &archivePath,qint64 processId,QString *error){
-    const QString dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/updates";
-    if(!QFileInfo::exists(archivePath)){if(error)*error="已校验的更新包不存在。";return false;}
+void Updater::beginDownload(const QStringList &urls,int index){
+    if(index>=urls.size()){emit failed("所有下载源均下载失败或未通过校验，请稍后重试。");return;}
+    const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/updates";
+    if(!QDir().mkpath(dir)){emit failed("无法创建更新暂存目录。");return;}
+    const auto path=dir+"/LetsPlayMC-"+comparable(m_version)+"-verified."+(assetName().endsWith(".zip")?"zip":"tar.gz");
+    auto file=std::make_shared<QSaveFile>(path);
+    if(!file->open(QIODevice::WriteOnly)){emit failed("无法保存更新包："+file->errorString());return;}
+    auto hash=std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
+    auto count=std::make_shared<qint64>(0);
+    emit statusChanged(QString("正在下载新版本（来源 %1/%2）…").arg(index+1).arg(urls.size()));
+    auto *reply=m_net.get(requestFor(urls[index]));
+    reply->setReadBufferSize(256*1024);
+    auto consume=[reply,file,hash,count]{
+        const auto bytes=reply->readAll();*count+=bytes.size();
+        if(*count>1024LL*1024*1024||file->write(bytes)!=bytes.size())return false;
+        hash->addData(bytes);return true;
+    };
+    connect(reply,&QIODevice::readyRead,this,[reply,consume]{if(!consume())reply->abort();});
+    connect(reply,&QNetworkReply::downloadProgress,this,&Updater::downloadProgress);
+    connect(reply,&QNetworkReply::finished,this,[this,reply,urls,index,file,hash,consume,path]{
+        const bool ok=reply->error()==QNetworkReply::NoError&&reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()==200&&consume();
+        reply->deleteLater();
+        if(!ok||hash->result().toHex()!=m_sha256.toLatin1()){
+            file->cancelWriting();beginDownload(urls,index+1);return;
+        }
+        if(!file->commit()){emit failed("无法保存已校验的更新包。");return;}
+        emit statusChanged("更新包已下载并通过 SHA-256 校验。");emit updateReady(path,comparable(m_version));
+    });
+}
+namespace {
+QString portableUpdateTarget(){
+    const auto app=QCoreApplication::applicationDirPath();
 #if defined(Q_OS_WIN)
-    const QString script=dir+"/apply-update.ps1";
-    const QString target=QCoreApplication::applicationDirPath();
-    auto psQuote=[](QString x){x.replace("'","''");return "'"+x+"'";};
-    const QString body="$ErrorActionPreference='Stop'\n$pidToWait="+QString::number(processId)+"\n$archive="+psQuote(archivePath)+"\n$target="+psQuote(target)+"\n$stage=Join-Path $env:TEMP ('LetsPlayMC-update-'+[guid]::NewGuid().ToString())\ntry { Wait-Process -Id $pidToWait -ErrorAction SilentlyContinue; Expand-Archive -LiteralPath $archive -DestinationPath $stage -Force; $root=Get-ChildItem -LiteralPath $stage -Directory | Select-Object -First 1; if(-not $root){throw 'Update archive is empty'}; Get-ChildItem -LiteralPath $root.FullName -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse -Force }; Start-Process (Join-Path $target 'LetsPlayMC.exe') } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }\n";
-    QSaveFile file(script);const auto bytes=body.toUtf8();if(!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()){if(error)*error="无法准备更新应用程序。";return false;}file.commit();
-    return QProcess::startDetached("powershell.exe",{"-NoProfile","-ExecutionPolicy","Bypass","-WindowStyle","Hidden","-File",script});
+    const auto root=QDir(app);
+    if(root.exists(".letsplaymc-managed")||!root.exists("Qt6Core.dll"))return {};
+    for(const auto *path:{"ProgramFiles","ProgramFiles(x86)","ProgramW6432"}){
+        const auto folder=QDir::fromNativeSeparators(qEnvironmentVariable(path));
+        if(!folder.isEmpty()&&(app.compare(folder,Qt::CaseInsensitive)==0||app.startsWith(folder+"/",Qt::CaseInsensitive)))return {};
+    }
+    return app;
 #elif defined(Q_OS_MACOS)
-    const QString script=dir+"/apply-update.sh";
-    const QString target=QDir(QCoreApplication::applicationDirPath()+"/../../..").absolutePath();
-    auto quote=[](QByteArray x){x.replace("'", QByteArray("'\\''"));return QByteArray("'")+x+"'";};
-    const QByteArray body="#!/bin/sh\nwhile kill -0 "+QByteArray::number(processId)+" 2>/dev/null; do sleep 1; done\nstage=$(mktemp -d)\nunzip -q "+quote(QFile::encodeName(archivePath))+" -d \"$stage\"\napp=$(find \"$stage\" -maxdepth 3 -name '*.app' -print -quit)\nif [ -n \"$app\" ]; then ditto \"$app\" "+quote(QFile::encodeName(target))+"; open "+quote(QFile::encodeName(target))+"; fi\nrm -rf \"$stage\"\n";
-    QSaveFile file(script);if(!file.open(QIODevice::WriteOnly)||file.write(body)!=body.size()){if(error)*error="无法准备更新应用程序。";return false;}file.commit();QFile::setPermissions(script,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner);return QProcess::startDetached("/bin/sh",{script});
+    const auto bundle=QDir(app+"/../..").canonicalPath();
+    return bundle.endsWith(".app")&&QFileInfo(bundle+"/Contents/MacOS/LetsPlayMC").isFile()?bundle:QString{};
 #elif defined(Q_OS_LINUX)
-    const QString script=dir+"/apply-update.sh";
-    const QString target=QDir(QCoreApplication::applicationDirPath()+"/..").absolutePath();
-    auto quote=[](QByteArray x){x.replace("'", QByteArray("'\\''"));return QByteArray("'")+x+"'";};
-    const QByteArray body="#!/bin/sh\nwhile kill -0 "+QByteArray::number(processId)+" 2>/dev/null; do sleep 1; done\nstage=$(mktemp -d)\ntar -xzf "+quote(QFile::encodeName(archivePath))+" -C \"$stage\"\nroot=$(find \"$stage\" -mindepth 1 -maxdepth 1 -type d -print -quit)\ncp -a \"$root/.\" "+quote(QFile::encodeName(target))+"\n"+quote(QFile::encodeName(target+"/LetsPlayMC.sh"))+"\nrm -rf \"$stage\"\n";
-    QSaveFile file(script);if(!file.open(QIODevice::WriteOnly)||file.write(body)!=body.size()){if(error)*error="无法准备更新应用程序。";return false;}file.commit();QFile::setPermissions(script,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner|QFile::ReadGroup|QFile::ExeGroup|QFile::ReadOther|QFile::ExeOther);return QProcess::startDetached("/bin/sh",{script});
+    const auto root=QDir(app+"/..").canonicalPath();
+    if(root.isEmpty()||root=="/"||root=="/opt/letsplaymc"||root=="/usr"||root.startsWith("/usr/"))return {};
+    return QFileInfo(root+"/LetsPlayMC.sh").isExecutable()&&!QFileInfo(root+"/.letsplaymc-managed").exists()?root:QString{};
 #else
-    Q_UNUSED(processId);if(error)*error="当前平台的自动替换功能尚不可用，请手动解压更新包覆盖程序文件。";return false;
+    return {};
 #endif
+}
+}
+bool Updater::canApplyUpdate() const {
+    const auto target=portableUpdateTarget();
+    return !target.isEmpty()&&QFileInfo(QFileInfo(target).absolutePath()).isWritable();
+}
+bool Updater::launchVerifiedUpdate(const QString &archivePath,qint64 processId,QString *error){
+    auto fail=[error](const QString &reason){if(error)*error=reason;return false;};
+    if(!canApplyUpdate())return fail("当前安装目录由系统管理或不可写，请通过原安装渠道升级。");
+    if(!QFileInfo(archivePath).isFile()||m_sha256.size()!=64)return fail("未找到已校验的更新包。");
+    const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/updates";
+    const auto target=portableUpdateTarget();
+    QTemporaryDir check(QFileInfo(target).absolutePath()+"/.letsplaymc-write-test-XXXXXX");
+    if(!check.isValid())return fail("应用目录旁无法创建更新暂存目录。");
+#if defined(Q_OS_WIN)
+    const QString name="apply-update.ps1";
+#else
+    const QString name="apply-update.sh";
+#endif
+    QFile resource(":/assets/"+name);
+    if(!resource.open(QIODevice::ReadOnly))return fail("无法读取更新脚本。");
+    const auto bytes=resource.readAll();
+    const auto script=dir+"/"+name;
+    QSaveFile file(script);
+    if(!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()||!file.commit())return fail("无法保存更新脚本。");
+    const auto log=dir+"/last-error.txt";
+    QFile::remove(log);
+#if defined(Q_OS_WIN)
+    const auto program=QDir::fromNativeSeparators(qEnvironmentVariable("SystemRoot"))+"/System32/WindowsPowerShell/v1.0/powershell.exe";
+    const QStringList args={"-NoProfile","-ExecutionPolicy","Bypass","-WindowStyle","Hidden","-File",script,
+        "-WaitFor",QString::number(processId),"-Archive",archivePath,"-Target",target,"-Log",log};
+#else
+    const QString program="/bin/sh";
+# if defined(Q_OS_MACOS)
+    const QString platform="mac";
+# else
+    const QString platform="linux";
+# endif
+    const QStringList args={script,QString::number(processId),archivePath,target,log,platform};
+#endif
+    if(!QProcess::startDetached(program,args,dir))return fail("无法启动更新程序。");
+    return true;
 }

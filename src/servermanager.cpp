@@ -15,6 +15,10 @@
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
+#include "javadiscovery.h"
+#include "modscanner.h"
 #include <QStandardPaths>
 #include <QTimer>
 #include <QSettings>
@@ -109,6 +113,19 @@ QString legacyForgeJar(const QString &directory) {
         if (file.contains("universal")) return file;
     return {};
 }
+JavaRuntime automaticJava(ServerProfile profile,int minimum){
+    const QDir mods(QDir(profile.directory).filePath("mods"));
+    QStringList jars;
+    for(const auto &entry:mods.entryInfoList({"*.jar"},QDir::Files|QDir::NoSymLinks))jars<<entry.absoluteFilePath();
+    minimum=qMax(minimum,ModScanner::minimumJava(ModScanner::scanFiles(jars)));
+    const auto loader=profile.modLoader.isEmpty()?profile.core:profile.modLoader;
+    const auto current=JavaDiscovery::inspect(profile.javaPath);
+    auto runtimes=QList<JavaRuntime>{current};
+    const auto chosen=JavaDiscovery::recommend(runtimes,profile.gameVersion,loader,minimum);
+    if(!chosen.path.isEmpty()&&chosen.major==qMax(JavaDiscovery::requiredMajor(profile.gameVersion),minimum)&&chosen.is64Bit)return chosen;
+    runtimes+=JavaDiscovery::discover({profile.directory});
+    return JavaDiscovery::recommend(runtimes,profile.gameVersion,loader,minimum);
+}
 }
 
 ServerManager::ServerManager(QObject *parent) : QObject(parent), m_network(this) { load(); }
@@ -142,6 +159,7 @@ void ServerManager::load() {
         p.createdAt = o["createdAt"].toString();
         if (p.createdAt.isEmpty()) p.createdAt = QFileInfo(o["directory"].toString()).birthTime().toUTC().toString(Qt::ISODate);
         p.directory = o["directory"].toString(); p.javaPath = o["javaPath"].toString("java");
+        p.javaAutomatic = o["javaAutomatic"].toBool();
         p.motd = o["motd"].toString("A Minecraft server");
         p.memoryMb = qBound(512, o["memoryMb"].toInt(4096), 131072);
         p.port = qBound(1, o["port"].toInt(25565), 65535);
@@ -161,7 +179,7 @@ bool ServerManager::save() {
     QJsonArray list;
     for (const auto &p : m_profiles) {
         list << QJsonObject{{"id",p.id},{"name",p.name},{"gameVersion",p.gameVersion},{"core",p.core},{"createdAt",p.createdAt},
-            {"directory",p.directory},{"javaPath",p.javaPath},{"memoryMb",p.memoryMb}, {"port",p.port},
+            {"directory",p.directory},{"javaPath",p.javaPath},{"javaAutomatic",p.javaAutomatic},{"memoryMb",p.memoryMb}, {"port",p.port},
             {"maxPlayers",p.maxPlayers},{"motd",p.motd},{"installed",p.installed},{"onlineMode",p.onlineMode},
             {"pluginApi",p.pluginApi},{"modLoader",p.modLoader},{"coreEvidence",p.coreEvidence},{"iconPath",p.iconPath},
             {"viewDistance",p.viewDistance},{"simulationDistance",p.simulationDistance}};
@@ -379,7 +397,16 @@ QString ServerManager::install(ServerProfile p, bool acceptEula) {
     const QString error = prepareProfile(p,acceptEula);
     if (!error.isEmpty()) { emit errorOccurred(error); return {}; }
     emit installationProgress(0,"正在解析官方版本信息…");
-    QTimer::singleShot(0,this,[this,id=p.id] { resolveInstall(id); });
+    if(p.javaAutomatic){
+        auto *watcher=new QFutureWatcher<JavaRuntime>(this);
+        connect(watcher,&QFutureWatcher<JavaRuntime>::finished,this,[this,watcher,id=p.id]{
+            const auto runtime=watcher->result();watcher->deleteLater();
+            auto *saved=find(id);if(!saved)return;
+            if(runtime.path.isEmpty()){finishInstall(id,false,"未找到与该游戏版本兼容的 Java，请安装后重新创建服务端。");return;}
+            saved->javaPath=runtime.path;resolveInstall(id);
+        });
+        watcher->setFuture(QtConcurrent::run([p]{return automaticJava(p,0);}));
+    }else QTimer::singleShot(0,this,[this,id=p.id] { resolveInstall(id); });
     return p.id;
 }
 void ServerManager::finishInstall(const QString &id, bool ok, const QString &message) {
@@ -613,6 +640,25 @@ void ServerManager::consumeOutput(const QString &id,QProcess *process,bool flush
 }
 
 void ServerManager::start(const QString &id) {
+    const auto *p=find(id);
+    if(!p||!p->installed||m_busy||isRunning(id)||!p->javaAutomatic){startWithJava(id,{});return;}
+    if(m_pendingJavaStarts.contains(id))return;
+    m_pendingJavaStarts.insert(id);
+    emit logLine(id,"[LetsPlayMC] 正在检查 Minecraft 和已安装 Mod 所需的 Java…");
+    auto *watcher=new QFutureWatcher<JavaRuntime>(this);
+    const auto snapshot=*p;
+    const int minimum=m_launch.value(id).value("javaMajor").toInt();
+    connect(watcher,&QFutureWatcher<JavaRuntime>::finished,this,[this,watcher,snapshot]{
+        const auto runtime=watcher->result();watcher->deleteLater();m_pendingJavaStarts.remove(snapshot.id);
+        const auto *current=find(snapshot.id);if(!current)return;
+        if(!current->javaAutomatic||current->gameVersion!=snapshot.gameVersion||current->javaPath!=snapshot.javaPath){emit errorOccurred("Java 或 Minecraft 设置已更改，请重新启动服务器。");return;}
+        if(runtime.path.isEmpty()){emit errorOccurred("未找到同时满足游戏及已安装 Mod 最低要求的 Java，请安装或明确选择一个 Java 环境。");return;}
+        emit logLine(snapshot.id,QString("[LetsPlayMC] 自动选择 Java %1：%2").arg(runtime.version,runtime.path));
+        startWithJava(snapshot.id,runtime.path);
+    });
+    watcher->setFuture(QtConcurrent::run([snapshot,minimum]{return automaticJava(snapshot,minimum);}));
+}
+void ServerManager::startWithJava(const QString &id,const QString &javaPath) {
     const auto *p = find(id);
     if (!p || !p->installed) { emit errorOccurred("请先完成服务端安装。"); return; }
     if (m_busy) { emit errorOccurred("请等待当前安装或备份任务结束。"); return; }
@@ -658,7 +704,7 @@ void ServerManager::start(const QString &id) {
         emit runningChanged(id,false);
     });
     emit logLine(id,QString("[LetsPlayMC] 正在启动 %1 · %2 %3 · 最大内存 %4 MiB").arg(p->name,p->core,p->gameVersion).arg(p->memoryMb));
-    process->start(p->javaPath,arguments);
+    process->start(javaPath.isEmpty()?p->javaPath:javaPath,arguments);
 }
 void ServerManager::stop(const QString &id) {
     auto *p = m_processes.value(id,nullptr);

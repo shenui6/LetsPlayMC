@@ -25,20 +25,22 @@
 
 ---
 
-类 PCL 的左侧导航、蓝色强调色与卡片布局，搭配自行绘制的圆角无边框窗口。浅色「晴空」与深色「夜航」随心切换，内置 Noto Sans / Noto Sans SC 字体，以原生桌面技术构建，不使用 Electron 或 WebView。
+工作台采用可折叠侧栏和圆角无边框窗口，服务器列表、下载和设置集中在同一个 Qt 6 桌面应用中。支持跟随系统或固定深浅主题，并可更换强调色与字体。
 
 ## 界面一览
 
 <table>
   <tr>
-    <td align="center" width="50%"><img src="docs/images/home-light.png" alt="晴空浅色主题的服务器首页" width="100%"><br><strong>晴空 · 浅色主题</strong></td>
-    <td align="center" width="50%"><img src="docs/images/home-dark.png" alt="夜航深色主题的服务器首页" width="100%"><br><strong>夜航 · 深色主题</strong></td>
+    <td align="center" width="50%"><img src="docs/images/home-light.png" alt="浅色首页的电脑资源监控" width="100%"><br><strong>资源监控 · 浅色主题</strong></td>
+    <td align="center" width="50%"><img src="docs/images/home-dark.png" alt="深色首页的电脑资源监控" width="100%"><br><strong>资源监控 · 深色主题</strong></td>
   </tr>
   <tr>
     <td align="center"><img src="docs/images/create.png" alt="创建服务端与 Minecraft 版本下拉选择" width="100%"><br><strong>选择版本，配置你的世界</strong></td>
     <td align="center"><img src="docs/images/mods.png" alt="Mod 与插件分类检测页面" width="100%"><br><strong>扩展兼容性，一目了然</strong></td>
   </tr>
 </table>
+
+![下载页的 Minecraft 版本和服务器并排筛选](docs/images/downloads.png)
 
 <details>
 <summary><strong>点击查看 LPMC 水滴启动动画</strong></summary>
@@ -73,9 +75,10 @@
 - 拖放 JAR、选择多个文件、扫描文件夹，本地分类 Mod、显示判断依据与加载器、搜索筛选，按目标核心导入。
 - 服务端实时日志、控制台命令、安全停止与停服 `.tar.gz` 备份；TCP 状态查询实际 MOTD / 图标 / 人数，UDP Query 或 list 指令读取完整玩家名单。
 - 导入本地可直接运行的核心 JAR；创建独立目录，不覆盖原目录。
-- 内置 Noto Sans / Noto Sans SC 字体，深浅主题与默认 Java 路径记忆；Windows 隐藏应用及 Java 子进程的系统控制台。
+- Qt 6 界面支持折叠侧栏、深浅主题和强调色，可选思源黑体、苹方、Material 或系统字体。默认可最小化到托盘，登录时自动启动可在设置中开启。
 - 设置页可配置服务端核心下载源策略与 HTTPS 镜像模板，下载源测速排序，失败或摘要不符时回退官方源。
-- FRP 设置列出 ChmlFrp、SakuraFRP、LoCyanFrp、ME Frp、OpenFRP、PassNAT 的官网入口与连通性检查；服务器详情支持保存本地隧道映射建议，端口不匹配时可选择不使用或强制使用。当前助手不会读取外部浏览器登录 Cookie 或服务商账号隧道清单；请在服务商控制台创建隧道后录入公网地址和端口。
+- OpenFRP、SakuraFRP 和 ChmlFrp 支持连接账户、读取远程隧道和创建 TCP 隧道。OpenFRP 按账号权限和远程端口范围调整；SakuraFRP 筛选支持公开游戏的节点，可由服务商分配公网端口。LoCyanFrp、ME Frp、PassNAT 可通过官方面板管理。支持导入服务商导出的单隧道 FRPC 配置（INI、TOML、YAML、JSON），需与内置 FRPC 兼容。
+- 隧道与本机 TCP 端口不匹配时，可以改选或强制使用。应用保留配置路径，不复制文件中的凭据；修改已导入的文件后需重新校验。
 
 </details>
 
@@ -157,11 +160,17 @@ Java 检测参考 PCL2 的公开设计思路，使用独立 C++ 实现：缓存�
 
 三个平台各自编译、执行测试、收集运行依赖、验证便携包启动后，统一生成 SHA-256 校验和，再公开 GitHub Release。已有标签或 Release 不会被覆盖；失败时不公开残缺版本。上传中断可能留下草稿，需要维护者检查后删除草稿及对应标签，或使用新的版本重新运行。正式版标记为 Latest；dev 不改变 Latest。
 
-发布产物为 Windows x64 ZIP、macOS 当前 GitHub Runner 原生架构的 `.app` ZIP、Linux x86_64 `.tar.gz`，目前不生成安装包。Linux 基于 Debian 12 / glibc 2.36，解压后运行 `LetsPlayMC.sh`；macOS 文件名标记架构，使用临时签名且未公证。Java 和服务端核心需要用户另行安装 / 下载。
+发布工作流为 `amd64` 和 `arm64` 构建 Windows ZIP / MSI、macOS `.app` ZIP / DMG 及 Linux TAR.GZ / DEB / RPM，并另附 Arch Linux x86_64 包。Linux 便携版解压后运行 `LetsPlayMC.sh`；macOS 产物使用临时签名，未公证。Java 和服务端核心需另行安装或下载。
 
 工作流仅在发布任务使用 GitHub 自动提供的 `GITHUB_TOKEN` 写入 Releases，无需在源码内放置个人 Token。仓库组织策略需要允许工作流写入仓库内容。Issue 页面提供结构化“错误报告”和“功能建议”表单。
 
 普通 push / PR 会运行 **Build and test**，构建三平台便携包并检查 Arch Linux 兼容性；构建产物可从对应运行的 Artifacts 下载，保留 7 天。
+
+## 资源下载
+
+主导航栏的「资源下载」支持按 MOD / 插件、来源、分类、Minecraft 版本和目标服务器筛选 Modrinth 与 CurseForge 项目。选择服务器后会锁定其 Minecraft 版本与加载器；下载完成后可直接保存到该服务器的 `mods` 或 `plugins` 目录，未选择服务器时保存到系统下载目录。资源名称会尝试从 MC百科获取中文名称，查询失败时保留源名称。
+
+Modrinth 无需账号密钥。CurseForge API 需要用户自行获取 API Key；只在当前运行会话内使用，不写入设置或配置文件。搜索和下载遵守各资源平台的许可与服务条款。
 
 ## 本地构建
 

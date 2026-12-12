@@ -1,1 +1,1 @@
-<RCC><qresource prefix="/assets"><file>icon.svg</file><file>logo.svg</file><file>check.xpm</file><file>check-dark.xpm</file><file>chevron-down.xpm</file><file>fonts/NotoSans.ttf</file><file>fonts/NotoSansSC-VF.ttf</file></qresource></RCC>
+<RCC><qresource prefix="/assets"><file>icon.svg</file><file>logo.svg</file><file>check.xpm</file><file>check-dark.xpm</file><file>chevron-down.xpm</file><file>fonts/NotoSans.ttf</file><file>fonts/NotoSansSC-VF.ttf</file><file>fonts/SourceHanSansCN-VF.ttf</file><file>apply-update.ps1</file><file>apply-update.sh</file></qresource></RCC>

@@ -1,0 +1,23 @@
+pkgname=letsplaymc
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='Native Minecraft server assistant'
+arch=('x86_64')
+url='https://github.com/shenui6/LetsPlayMC'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'libarchive' 'openssl' 'qt6-base' 'tomlplusplus' 'yaml-cpp')
+makedepends=('cmake' 'ninja')
+source=("LetsPlayMC-${pkgver}.tar.gz" 'frpc')
+noextract=('frpc')
+sha256sums=('SKIP' 'SKIP')
+
+build() {
+  cmake -S "${srcdir}/LetsPlayMC" -B "${srcdir}/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLETSPLAYMC_VERSION="@APP_VERSION@"
+  cmake --build "${srcdir}/build" --parallel "$(nproc)"
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+  install -Dm755 "${srcdir}/frpc" "${pkgdir}/usr/lib/letsplaymc/frpc"
+}

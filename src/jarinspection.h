@@ -6,7 +6,7 @@ struct CoreCapabilities {
     bool valid=false;
 };
 struct PluginMetadata {
-    QString name,version,api,apiVersion,error;
+    QString name,version,api,apiVersion,description,error;
     QStringList dependencies;
     bool usesNms=false,scanComplete=true;
 };

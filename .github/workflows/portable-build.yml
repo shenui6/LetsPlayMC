@@ -13,8 +13,14 @@ permissions:
 
 jobs:
   windows:
-    name: Windows x64 portable
-    runs-on: windows-latest
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: windows-latest, system: UCRT64, prefix: mingw-w64-ucrt-x86_64 }
+          - { arch: arm64, runner: windows-11-arm, system: CLANGARM64, prefix: mingw-w64-clang-aarch64 }
     timeout-minutes: 45
     defaults:
       run:
@@ -27,12 +33,11 @@ jobs:
           persist-credentials: false
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: UCRT64
+          msystem: ${{ matrix.system }}
           update: true
           install: >-
-            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-libarchive
-            mingw-w64-ucrt-x86_64-yaml-cpp
+            ${{ matrix.prefix }}-toolchain ${{ matrix.prefix }}-cmake ${{ matrix.prefix }}-ninja
+            ${{ matrix.prefix }}-qt6-base ${{ matrix.prefix }}-libarchive ${{ matrix.prefix }}-yaml-cpp
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
@@ -44,10 +49,10 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Locate Qt
         id: qt
-        run: echo "bin=$(cygpath -m /ucrt64/bin)" >> "$GITHUB_OUTPUT"
+        run: echo "bin=$(cygpath -m "$MINGW_PREFIX/bin")" >> "$GITHUB_OUTPUT"
       - name: Fetch verified FRPC
         shell: pwsh
-        run: python scripts/fetch-frpc.py --target-os windows --arch amd64 --output build/frpc/frpc.exe
+        run: python scripts/fetch-frpc.py --target-os windows --arch ${{ matrix.arch }} --output build/frpc/frpc.exe
       - name: Collect portable dependencies
         shell: pwsh
         env:
@@ -62,17 +67,31 @@ jobs:
           $program = Join-Path $PWD 'dist/LetsPlayMC-Windows/LetsPlayMC.exe'
           $process = Start-Process -FilePath $program -ArgumentList '--screenshot','build/portable-smoke.png' -Wait -PassThru
           if ($process.ExitCode -ne 0 -or -not (Test-Path build/portable-smoke.png)) { throw 'Portable application failed to launch' }
-          Compress-Archive -Path dist/LetsPlayMC-Windows -DestinationPath "dist/LetsPlayMC-$env:APP_VERSION-Windows-x64-portable.zip"
+          Compress-Archive -Path dist/LetsPlayMC-Windows -DestinationPath "dist/LetsPlayMC-$env:APP_VERSION-Windows-${{ matrix.arch }}-portable.zip"
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          dotnet tool install --tool-path build/wix wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/package-msi.py --arch ${{ matrix.arch }} --version $env:APP_VERSION --wix build/wix/wix.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: portable-windows
-          path: dist/*-portable.zip
+          name: portable-windows-${{ matrix.arch }}
+          path: |
+            dist/*-portable.zip
+            dist/*.msi
           if-no-files-found: error
           retention-days: 7
 
   macos:
-    name: macOS portable app
-    runs-on: macos-latest
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: macos-15-intel }
+          - { arch: arm64, runner: macos-15 }
     timeout-minutes: 45
     env:
       APP_VERSION: ${{ inputs.version }}
@@ -92,24 +111,71 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: Fetch verified FRPC
-        run: python3 scripts/fetch-frpc.py --target-os darwin --arch "$(uname -m)" --output build/frpc/frpc
+        run: python3 scripts/fetch-frpc.py --target-os darwin --arch ${{ matrix.arch }} --output build/frpc/frpc
       - name: Collect portable dependencies and sign ad hoc
         run: python3 scripts/package-macos.py --deploy-tool "$(brew --prefix qtbase)/bin/macdeployqt"
       - name: Verify launch and archive app
         run: |
           env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC --screenshot build/portable-smoke.png
           test -s build/portable-smoke.png
-          ditto -c -k --sequesterRsrc --keepParent dist/LetsPlayMC.app "dist/LetsPlayMC-$APP_VERSION-macOS-$(uname -m)-portable.zip"
+          lipo -verify_arch "$(uname -m)" dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC
+          ditto -c -k --sequesterRsrc --keepParent dist/LetsPlayMC.app "dist/LetsPlayMC-$APP_VERSION-macOS-${{ matrix.arch }}-portable.zip"
+          mkdir -p build/dmg
+          ditto dist/LetsPlayMC.app build/dmg/LetsPlayMC.app
+          ln -s /Applications build/dmg/Applications
+          hdiutil create -volname LetsPlayMC -srcfolder build/dmg -format UDZO "dist/LetsPlayMC-$APP_VERSION-macOS-${{ matrix.arch }}.dmg"
+          hdiutil verify "dist/LetsPlayMC-$APP_VERSION-macOS-${{ matrix.arch }}.dmg"
       - uses: actions/upload-artifact@v4
         with:
-          name: portable-macos
-          path: dist/*-portable.zip
+          name: portable-macos-${{ matrix.arch }}
+          path: |
+            dist/*-portable.zip
+            dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  archlinux:
+    name: Arch Linux package
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 45
+    env:
+      APP_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed git sudo cmake ninja qt6-base libarchive tomlplusplus yaml-cpp openssl python zstd
+          useradd --create-home --shell /bin/bash builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          chmod 440 /etc/sudoers.d/builder
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch verified FRPC
+        run: python scripts/fetch-frpc.py --target-os linux --arch amd64 --output build/frpc/frpc
+      - name: Build Arch package
+        run: bash scripts/build-arch-package.sh "$APP_VERSION" build/frpc/frpc
+      - name: Install and smoke test package
+        run: |
+          pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
+          QT_QPA_PLATFORM=offscreen /usr/bin/LetsPlayMC --screenshot build/arch-package-smoke.png
+          test -s build/arch-package-smoke.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-archlinux
+          path: packaging/arch/*.pkg.tar.zst
           if-no-files-found: error
           retention-days: 7
 
   linux:
-    name: Linux x86_64 portable (Debian 12 baseline)
-    runs-on: ubuntu-latest
+    name: Linux ${{ matrix.arch }} (Debian 12 baseline)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
     container: debian:12
     timeout-minutes: 30
     env:
@@ -122,7 +188,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends git ca-certificates build-essential cmake ninja-build \
             qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-wayland libarchive-dev \
-            libtomlplusplus-dev libyaml-cpp-dev libssl-dev python3
+            libtomlplusplus-dev libyaml-cpp-dev libssl-dev python3 rpm
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -133,17 +199,22 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: Fetch verified FRPC
-        run: python3 scripts/fetch-frpc.py --target-os linux --arch amd64 --output build/frpc/frpc
+        run: python3 scripts/fetch-frpc.py --target-os linux --arch ${{ matrix.arch }} --output build/frpc/frpc
       - name: Collect portable dependencies
-        run: python3 scripts/package-linux.py
+        run: python3 scripts/package-linux.py --output dist/LetsPlayMC-Linux-${{ matrix.arch }}
       - name: Verify launch and archive
         run: |
-          env -u QT_PLUGIN_PATH dist/LetsPlayMC-Linux-x86_64/LetsPlayMC.sh --screenshot build/portable-smoke.png
+          env -u QT_PLUGIN_PATH dist/LetsPlayMC-Linux-${{ matrix.arch }}/LetsPlayMC.sh --screenshot build/portable-smoke.png
           test -s build/portable-smoke.png
-          tar -czf "dist/LetsPlayMC-$APP_VERSION-Linux-x86_64-portable.tar.gz" -C dist LetsPlayMC-Linux-x86_64
+          tar -czf "dist/LetsPlayMC-$APP_VERSION-Linux-${{ matrix.arch }}-portable.tar.gz" -C dist LetsPlayMC-Linux-${{ matrix.arch }}
+      - name: Build and verify DEB and RPM
+        run: python3 scripts/package-linux-installers.py --arch ${{ matrix.arch }} --version "$APP_VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: portable-linux
-          path: dist/*-portable.tar.gz
+          name: portable-linux-${{ matrix.arch }}
+          path: |
+            dist/*-portable.tar.gz
+            dist/*.deb
+            dist/*.rpm
           if-no-files-found: error
           retention-days: 7

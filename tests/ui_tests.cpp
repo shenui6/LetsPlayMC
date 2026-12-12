@@ -4,7 +4,6 @@
 #include "widgets.h"
 #include <QApplication>
 #include <QFontDatabase>
-#include <QRawFont>
 #include <QTimer>
 #include <QButtonGroup>
 #include <QDragEnterEvent>
@@ -15,6 +14,7 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -151,10 +151,35 @@ private slots:
         QVERIFY(window.testAttribute(Qt::WA_TranslucentBackground));
         for(auto *label:window.findChildren<QLabel *>())QVERIFY(!label->text().contains("NATIVE"));
         QCOMPARE(window.findChild<QLabel *>("appVersion")->text(),QString("v%1  ·  by shenshui6").arg(QStringLiteral(LETSPLAYMC_VERSION)));
-        QVERIFY(window.findChild<QLabel *>("aboutVersion")->text().endsWith(QStringLiteral(LETSPLAYMC_VERSION)));QVERIFY(window.findChild<QLabel *>("aboutLogo"));QVERIFY(window.findChild<QPushButton *>("visitGithubRepository"));
-        const auto font=QRawFont::fromFont(window.findChild<QLabel *>("heading")->font(),QFontDatabase::SimplifiedChinese);
-        QCOMPARE(font.familyName(),QString("Noto Sans SC"));
+        const auto origin=LETSPLAYMC_OFFICIAL_BUILD?QStringLiteral("官方构建"):QStringLiteral("非官方构建");
+        QCOMPARE(window.findChild<QLabel *>("buildOrigin")->text(),origin);
+        QVERIFY(window.findChild<QLabel *>("aboutVersion")->text().endsWith(QStringLiteral("v" LETSPLAYMC_VERSION " · ")+origin));QVERIFY(window.findChild<QLabel *>("aboutLogo"));QVERIFY(window.findChild<QPushButton *>("visitGithubRepository"));
+        // Some headless platform plugins cannot register embedded fonts.
+        if(QGuiApplication::platformName()!="offscreen")QVERIFY(window.font().family().startsWith("Source Han Sans"));
+        QCOMPARE(window.findChild<QLabel *>("heading")->font().family(),window.font().family());
         for(int page=0;page<6;++page)window.showPage(page);
+    }
+    void frpAccountDialogsOpenAndCancel(){
+        MainWindow window(false);window.show();window.showPage(4);
+        auto *provider=window.findChild<QComboBox *>("frpProvider");
+        auto *connectAccount=window.findChild<QPushButton *>("connectFrpAccount");
+        QVERIFY(provider&&connectAccount);
+        for(const auto &name:{QStringLiteral("SakuraFRP"),QStringLiteral("OpenFRP")}){
+            provider->setCurrentText(name);
+            bool opened=false;
+            QTimer::singleShot(0,&window,[&]{
+                auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if(!dialog)return;
+                const auto *credential=dialog->findChild<QLineEdit *>("frpAccountCredential");
+                opened=dialog->objectName()=="frpAccountDialog"&&dialog->windowTitle().contains(name)
+                    &&credential&&credential->echoMode()==QLineEdit::Password
+                    &&dialog->findChild<QPushButton *>("frpAccountOpenLogin");
+                dialog->reject();
+            });
+            connectAccount->click();
+            QVERIFY(opened);
+            QVERIFY(window.findChild<QLabel *>("frpProviderStatus")->text().contains("未连接"));
+        }
     }
     void frpProvidersAndCoreDownloadSourcesAreConfigured(){
         MainWindow window(true);window.showPage(4);window.show();
@@ -170,6 +195,36 @@ private slots:
         preset->setCurrentIndex(0);QTest::mouseClick(applyPreset,Qt::LeftButton);QCOMPARE(mirrorList->toPlainText().split('\n').size(),3);preset->setCurrentIndex(1);QTest::mouseClick(applyPreset,Qt::LeftButton);QVERIFY(mirrorList->toPlainText().isEmpty());
         auto *filters=window.findChild<QListWidget *>("serverCoreFilters");QVERIFY(filters);QVERIFY(window.findChild<QTableWidget *>("serverTable"));QVERIFY(window.styleSheet().contains("QTableWidget#serverTable"));QVERIFY(window.styleSheet().contains("QListWidget#serverCoreFilters::item:selected"));
         window.showPage(8);QVERIFY(window.findChild<QComboBox *>("tunnelProvider"));QVERIFY(window.findChild<QSpinBox *>("tunnelPublicPort"));QVERIFY(window.findChild<QPushButton *>("autoConfigureTunnel"));
+    }
+    void marketplaceNavigationAndFilters(){
+        MainWindow window(true);window.show();window.showPage(9);
+        QVERIFY(window.findChild<QLineEdit *>("marketSearchQuery"));
+        auto *source=window.findChild<QComboBox *>("marketSource");QVERIFY(source);QCOMPARE(source->count(),3);
+        auto *version=window.findChild<QComboBox *>("marketVersion");QVERIFY(version);QVERIFY(version->isEditable());
+        auto *server=window.findChild<QComboBox *>("marketServer");QVERIFY(server);QVERIFY(window.findChild<QTreeWidget *>("marketResults"));
+        QCOMPARE(version->parentWidget(),server->parentWidget());QTRY_VERIFY(qAbs(version->width()-server->width())<=1);QVERIFY(server->x()>version->x());
+        QTemporaryDir temp;QVERIFY(temp.isValid());
+        const auto jar=temp.filePath("server.jar");
+        QVERIFY(fixtureJar(jar,{{"META-INF/MANIFEST.MF","Main-Class: example.Main\n"}}));
+        auto *manager=window.findChild<ServerManager *>();QVERIFY(manager);
+        ServerProfile p;p.name="Marketplace fixture";p.core="custom";p.gameVersion="1.21.11";p.directory=temp.path();
+        manager->importServer(p,jar,true);
+        const int target=server->findText(p.name+" · "+p.gameVersion);QVERIFY(target>0);
+        const auto id=server->itemData(target).toString();
+        const auto cleanup=qScopeGuard([&]{manager->removeProfile(id);});
+        version->setCurrentText("1.20.1");server->setCurrentIndex(target);
+        QCOMPARE(version->currentText(),p.gameVersion);QVERIFY(!version->isEnabled());
+        server->setCurrentIndex(0);
+        QCOMPARE(version->currentText(),QString("1.20.1"));QVERIFY(version->isEnabled());
+        auto *key=window.findChild<QLineEdit *>("curseForgeApiKey");QVERIFY(key);QVERIFY(!key->isVisible());QVERIFY(window.findChild<QPushButton *>("marketDownloadButton"));
+        QCOMPARE(source->currentText(),QString("Modrinth"));auto *model=qobject_cast<QStandardItemModel *>(source->model());QVERIFY(model);
+        auto *curse=model->item(source->findText("CurseForge"));QVERIFY(!curse->isEnabled());
+        window.showPage(4);QVERIFY(key->isVisible());key->setText("test-fixture");QVERIFY(curse->isEnabled());
+        source->setCurrentText("CurseForge");key->clear();QVERIFY(!curse->isEnabled());QCOMPARE(source->currentText(),QString("Modrinth"));
+        window.showPage(111);QCOMPARE(window.findChild<QLabel *>("marketStatus")->text(),QString("选择来源、类型与版本后搜索。选择服务器时会锁定其 Minecraft 版本。"));
+        QVERIFY(window.findChild<QPushButton *>("backFromDownloads"));
+        auto *search=window.findChild<QPushButton *>("marketSearchButton");QVERIFY(search);QTest::mouseClick(search,Qt::LeftButton);
+        QVERIFY(window.findChild<QLabel *>("marketStatus")->text().contains("离线模式"));
     }
     void accentPaletteHasReadableTextAcrossThemes(){
         const QStringList accents={"#66b2ff","#ccffcc","#ff0000","#FFCDF7","#ECE03B"};
@@ -242,7 +297,7 @@ private slots:
         auto *table=window.findChild<QTreeWidget *>("modTable");QVERIFY(table);
         QTRY_COMPARE_WITH_TIMEOUT(table->topLevelItemCount(),3,10000);
         int checked=0,clients=0;
-        for(int i=0;i<table->topLevelItemCount();++i){auto *item=table->topLevelItem(i);if(item->text(1)=="仅客户端"){++clients;QVERIFY(item->flags().testFlag(Qt::ItemIsUserCheckable));QCOMPARE(item->checkState(0),Qt::Unchecked);}else if(item->checkState(0)==Qt::Checked)++checked;}
+        for(int i=0;i<table->topLevelItemCount();++i){auto *item=table->topLevelItem(i);if(item->text(1).startsWith("仅客户端")){++clients;QVERIFY(item->flags().testFlag(Qt::ItemIsUserCheckable));QCOMPARE(item->checkState(0),Qt::Unchecked);}else if(item->checkState(0)==Qt::Checked)++checked;}
         QCOMPARE(clients,1);QCOMPARE(checked,2);
     }
     void leafVersionRateLimitStaysInlineAndKeepsCachedVersions(){
@@ -336,6 +391,7 @@ int main(int argc,char **argv){
     }
     QApplication app(argc,argv);QStandardPaths::setTestModeEnabled(true);
     QFontDatabase::addApplicationFont(":/assets/fonts/NotoSans.ttf");QFontDatabase::addApplicationFont(":/assets/fonts/NotoSansSC-VF.ttf");
+    QFontDatabase::addApplicationFont(":/assets/fonts/SourceHanSansCN-VF.ttf");
     app.setOrganizationName("LetsPlayMC-ui-tests");app.setApplicationName("ui-"+QString::number(app.applicationPid()));
     QTemporaryDir settings;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settings.path());
     app.setStyle("Fusion");UiTests tests;return QTest::qExec(&tests,argc,argv);

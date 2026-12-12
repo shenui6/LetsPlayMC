@@ -15,7 +15,7 @@
 struct ServerProfile {
     QString id, name, gameVersion, core, directory, createdAt, javaPath = "java", motd = "A Minecraft server";
     int memoryMb = 4096, port = 25565, maxPlayers = 20;
-    bool installed = false, onlineMode = true;
+    bool installed = false, onlineMode = true, javaAutomatic = false;
     QString pluginApi,modLoader,coreEvidence,iconPath;
     int viewDistance=8,simulationDistance=6;
 };
@@ -52,6 +52,8 @@ signals:
     void playersListed(QString id,QStringList players);
     void commandsListed(QString id,QStringList commands);
 private:
+    void startWithJava(const QString &id, const QString &javaPath);
+    QSet<QString> m_pendingJavaStarts;
     struct CommandQuery { QTimer *quiet=nullptr; QSet<QString> names; };
     using JsonCallback = std::function<void(const QJsonDocument &, const QString &)>;
     using Done = std::function<void(const QString &)>;
