@@ -6,7 +6,11 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSet>
+#if __has_include(<toml++/toml.hpp>)
 #include <toml++/toml.hpp>
+#else
+#include <toml++/toml.h>
+#endif
 #include <yaml-cpp/yaml.h>
 
 namespace Frp {

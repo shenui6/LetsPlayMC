@@ -13,6 +13,7 @@
 #elif defined(Q_OS_MACOS)
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>
+#include <sys/socket.h>
 #include <net/if.h>
 #include <net/if_dl.h>
 #include <net/route.h>

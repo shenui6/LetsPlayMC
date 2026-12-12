@@ -8,7 +8,7 @@ pkgver=${version//-/_}
 [[ -f "$frpc" ]] || { echo "FRPC binary missing: $frpc" >&2; exit 1; }
 mkdir -p "$work"
 rm -f "$work"/*.pkg.tar.zst "$work"/LetsPlayMC-*.tar.gz "$work"/frpc "$work"/PKGBUILD
-git -C "$root" archive --format=tar.gz --prefix=LetsPlayMC/ -o "$work/LetsPlayMC-${pkgver}.tar.gz" HEAD
+git -C "$root" -c safe.directory="$root" archive --format=tar.gz --prefix=LetsPlayMC/ -o "$work/LetsPlayMC-${pkgver}.tar.gz" HEAD
 cp "$frpc" "$work/frpc"
 sed -e "s/@PKGVER@/${pkgver}/g" -e "s/@APP_VERSION@/${version}/g" "$work/PKGBUILD.in" > "$work/PKGBUILD"
 chmod 755 "$work/frpc"

@@ -309,6 +309,10 @@ packaging/             Windows 版本资源与 Linux 桌面入口
 docs/images/           README 界面截图与动画预览
 ```
 
+## 提交格式
+
+提交标题使用 `类型(范围): 摘要`，例如 `fix(frp): 修复连接账户时闪退`、`fix(ci): 修复 Debian 12 构建`。类型可用 `feat`、`fix`、`docs`、`test`、`refactor`、`ci`；范围写实际修改的模块或流程。
+
 ## 许可证
 
 Copyright © 2026 **shenshui6**。本项目使用 [MIT License](LICENSE)。第三方组件、Minecraft、各核心、Mod 与插件的许可证独立适用，见 [第三方说明](THIRD_PARTY_NOTICES.md)。本项目与 Mojang、Microsoft、PCL 及各核心项目无隶属关系。
