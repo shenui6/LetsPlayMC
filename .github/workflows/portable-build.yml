@@ -80,6 +80,9 @@ jobs:
           dotnet tool install --tool-path build/wix wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/package-msi.py --arch ${{ matrix.arch }} --version $env:APP_VERSION --wix build/wix/wix.exe
+      - name: Install and launch MSI
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1 -Installer "dist/LetsPlayMC-$env:APP_VERSION-Windows-${{ matrix.arch }}.msi"
       - uses: actions/upload-artifact@v4
         with:
           name: portable-windows-${{ matrix.arch }}

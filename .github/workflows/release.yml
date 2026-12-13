@@ -68,9 +68,93 @@ jobs:
     with:
       version: ${{ needs.prepare.outputs.version }}
 
+  sign-windows:
+    name: Sign Windows ${{ matrix.arch }}
+    needs: [prepare, build]
+    if: github.repository == 'shenui6/LetsPlayMC' && github.ref == 'refs/heads/main' && vars.WINDOWS_SIGNING_ENABLED == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    environment: windows-signing
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      APP_VERSION: ${{ needs.prepare.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-windows-${{ matrix.arch }}
+          path: unsigned-windows
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare Windows files for signing
+        id: payload
+        shell: pwsh
+        run: |
+          $zip = "LetsPlayMC-$env:APP_VERSION-Windows-$env:ARCH-portable.zip"
+          Expand-Archive -LiteralPath "unsigned-windows/$zip" -DestinationPath dist
+          ./scripts/windows-release-signatures.ps1 -Action ListUnsigned -Path dist/LetsPlayMC-Windows
+      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign portable EXEs and DLLs
+        if: steps.payload.outputs.files != ''
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ steps.payload.outputs.files }}
+          exclude-environment-credential: true
+      - name: Verify signed payload and rebuild packages
+        shell: pwsh
+        run: |
+          ./scripts/windows-release-signatures.ps1 -Action Verify -Path dist/LetsPlayMC-Windows
+          Compress-Archive -Path dist/LetsPlayMC-Windows -DestinationPath "dist/LetsPlayMC-$env:APP_VERSION-Windows-$env:ARCH-portable.zip"
+          dotnet tool install --tool-path build/wix wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/package-msi.py --arch $env:ARCH --version $env:APP_VERSION --wix build/wix/wix.exe
+      - name: Sign MSI
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}/dist/LetsPlayMC-${{ needs.prepare.outputs.version }}-Windows-${{ matrix.arch }}.msi
+          exclude-environment-credential: true
+      - name: Verify signed MSI
+        shell: pwsh
+        run: |
+          ./scripts/windows-release-signatures.ps1 -Action Verify -Path "dist/LetsPlayMC-$env:APP_VERSION-Windows-$env:ARCH.msi"
+          if ($env:ARCH -eq 'amd64') {
+            ./scripts/test-windows-installer.ps1 -Installer "dist/LetsPlayMC-$env:APP_VERSION-Windows-$env:ARCH.msi"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-windows-${{ matrix.arch }}
+          path: |
+            dist/*-portable.zip
+            dist/*.msi
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish all assets to GitHub Releases
-    needs: [prepare, build]
+    needs: [prepare, build, sign-windows]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' &&
+      (needs.sign-windows.result == 'success' || (needs.sign-windows.result == 'skipped' && vars.WINDOWS_SIGNING_ENABLED != 'true')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -78,6 +162,7 @@ jobs:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       APP_VERSION: ${{ needs.prepare.outputs.version }}
       IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      WINDOWS_SIGNED: ${{ needs.sign-windows.result == 'success' }}
       GH_REPO: ${{ github.repository }}
       RELEASE_COMMIT: ${{ github.sha }}
     steps:
@@ -86,7 +171,13 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: portable-*
+          pattern: ${{ needs.sign-windows.result == 'success' && 'portable-{macos-*,linux-*,archlinux}' || 'portable-*' }}
+          merge-multiple: true
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        if: needs.sign-windows.result == 'success'
+        with:
+          pattern: signed-windows-*
           merge-multiple: true
           path: release-assets
       - name: Validate complete asset set and generate checksums
@@ -104,6 +195,11 @@ jobs:
 
           `SHA256SUMS.txt` 提供所有软件包的 SHA-256 校验值。Java 和 Minecraft 服务端核心不随包分发。
           NOTES
+          if [ "$WINDOWS_SIGNED" = true ]; then
+            printf '\nWindows MSI 及便携版内的 EXE、DLL 均已验证 Authenticode 签名。\n' >> release-notes.md
+          else
+            printf '\nWindows MSI 和程序未使用项目的代码签名，SmartScreen 可能提示发布者未知。\n' >> release-notes.md
+          fi
           if [ "$IS_PRERELEASE" = true ]; then
             printf '\n这是 dev 预发布构建。\n' >> release-notes.md
           fi
