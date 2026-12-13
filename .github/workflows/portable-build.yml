@@ -106,20 +106,59 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install dependencies
-        run: brew install qtbase libarchive tomlplusplus yaml-cpp ninja
+      - name: Install Homebrew dependencies (Apple Silicon)
+        if: matrix.arch == 'arm64'
+        run: |
+          brew install qtbase libarchive tomlplusplus yaml-cpp ninja
+          echo "QT_ROOT_DIR=$(brew --prefix qtbase)" >> "$GITHUB_ENV"
+          echo "ARCHIVE_PREFIX=$(brew --prefix libarchive)" >> "$GITHUB_ENV"
+      # Homebrew stopped publishing Intel Qt and libarchive bottles.
+      - name: Install prebuilt Qt (Intel)
+        if: matrix.arch == 'amd64'
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with:
+          host: mac
+          target: desktop
+          arch: clang_64
+          version: '6.10.3'
+      - name: Install remaining dependencies (Intel)
+        if: matrix.arch == 'amd64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew install tomlplusplus yaml-cpp
+          archive_version=3.8.11
+          archive_source="$RUNNER_TEMP/libarchive-$archive_version"
+          archive_prefix="$RUNNER_TEMP/libarchive-install"
+          archive_tar="$archive_source.tar.xz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://www.libarchive.org/downloads/libarchive-$archive_version.tar.xz" -o "$archive_tar"
+          printf '%s  %s\n' a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 "$archive_tar" | shasum -a 256 -c -
+          tar -xf "$archive_tar" -C "$RUNNER_TEMP"
+          cmake -S "$archive_source" -B "$archive_source/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$archive_prefix" \
+            -DCMAKE_INSTALL_NAME_DIR="$archive_prefix/lib" \
+            -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \
+            -DENABLE_OPENSSL=OFF -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF
+          cmake --build "$archive_source/build" --parallel 3
+          cmake --install "$archive_source/build"
+          mkdir -p "$archive_prefix/share/licenses/libarchive"
+          install -m 644 "$archive_source/COPYING" "$archive_prefix/share/licenses/libarchive/COPYING"
+          echo "ARCHIVE_PREFIX=$archive_prefix" >> "$GITHUB_ENV"
       - name: Configure and build
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DLETSPLAYMC_VERSION="$APP_VERSION" \
-            -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase);$(brew --prefix libarchive);$(brew --prefix tomlplusplus);$(brew --prefix yaml-cpp)"
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$ARCHIVE_PREFIX;$(brew --prefix tomlplusplus);$(brew --prefix yaml-cpp)"
           cmake --build build --parallel 3
       - name: Test
         run: ctest --test-dir build --output-on-failure
       - name: Fetch verified FRPC
         run: python3 scripts/fetch-frpc.py --target-os darwin --arch ${{ matrix.arch }} --output build/frpc/frpc
       - name: Collect portable dependencies and sign ad hoc
-        run: python3 scripts/package-macos.py --deploy-tool "$(brew --prefix qtbase)/bin/macdeployqt"
+        run: |
+          python3 scripts/package-macos.py --deploy-tool "$QT_ROOT_DIR/bin/macdeployqt" \
+            --libarchive-prefix "$ARCHIVE_PREFIX"
       - name: Verify launch and archive app
         run: |
           env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC --screenshot build/portable-smoke.png

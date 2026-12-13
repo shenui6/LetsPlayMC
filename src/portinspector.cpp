@@ -58,7 +58,13 @@ PortStatus PortInspector::check(quint16 port) {
     const bool u6=udp6.bind(QHostAddress::AnyIPv6,port,QUdpSocket::DontShareAddress);
     if(u6)udp6.close();
     const bool addressInUse=(!v4&&ipv4.serverError()==QAbstractSocket::AddressInUseError)||(!v6&&ipv6.serverError()==QAbstractSocket::AddressInUseError)||(!u4&&udp4.error()==QAbstractSocket::AddressInUseError)||(!u6&&udp6.error()==QAbstractSocket::AddressInUseError);
+#ifdef Q_OS_WIN
+    // Winsock may allow a second bind on a port held by a dual-stack TCP
+    // listener. Check the owner table after closing our probe sockets.
+    const auto names=owners(port);
+#else
     const auto names=(!v4||!v6||!u4||!u6)?owners(port):QStringList();
+#endif
     if(!names.isEmpty()||addressInUse){status.state=PortStatus::Occupied;status.owner=names.isEmpty()?"未知进程（无权限读取进程信息）":names.join("、");status.message="端口已被 "+status.owner+" 占用";}
     else if(v4&&u4&&(v6||ipv6.serverError()==QAbstractSocket::UnsupportedSocketOperationError)&&(u6||udp6.error()==QAbstractSocket::UnsupportedSocketOperationError)){status.state=PortStatus::Available;status.message="端口可被使用";}
     else {status.message="端口无法使用："+(!v4?ipv4.errorString():!u4?udp4.errorString():!v6?ipv6.errorString():udp6.errorString());}

@@ -2,6 +2,7 @@
 #include "startupanimation.h"
 #include "brandlogo.h"
 #include "widgets.h"
+#include "fixture_port.h"
 #include <QApplication>
 #include <QFontDatabase>
 #include <QTimer>
@@ -103,7 +104,10 @@ private slots:
         QTemporaryDir temp;QVERIFY(temp.isValid());
         const auto jar=temp.filePath("server.jar");
         QVERIFY(fixtureJar(jar,{{"META-INF/MANIFEST.MF","Main-Class: example.Main\n"}}));
-        QTcpServer listener;QVERIFY(listener.listen(QHostAddress::AnyIPv4,0));
+        QTcpServer listener;
+        QUdpSocket udp;
+        QVERIFY(bindFixturePort(listener,udp));
+        udp.close();
         ServerProfile p;p.port=listener.serverPort();listener.close();
         p.name="Console fixture";p.core="custom";p.gameVersion="1.21.4";p.directory=temp.path();
         p.javaPath=QCoreApplication::applicationFilePath();
@@ -331,7 +335,10 @@ private slots:
 
     void portStatusUsesRealOccupancyAndAutomaticConfigurationApplies(){
         MainWindow window(true);window.showPage(1);window.show();
-        QTcpServer listener;QVERIFY(listener.listen(QHostAddress::AnyIPv4,0));
+        QTcpServer listener;
+        QUdpSocket udp;
+        QVERIFY(bindFixturePort(listener,udp));
+        udp.close();
         window.findChild<QSpinBox *>("serverPort")->setValue(listener.serverPort());
         auto *status=window.findChild<QLabel *>("portStatus");
         QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("端口已被"),5000);

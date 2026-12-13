@@ -1,6 +1,7 @@
 """Deploy an app bundle, collect remaining Homebrew libraries and sign ad hoc."""
 import argparse
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,17 +22,22 @@ def imports(binary: Path) -> list[str] | None:
                                   b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
                                   b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"):
             return None
-    result = subprocess.run(["otool", "-L", str(binary)], capture_output=True, text=True)
+    # The prebuilt Qt frameworks contain both Intel and Apple Silicon slices.
+    arch = platform.machine()
+    result = subprocess.run(["otool", "-arch", arch, "-L", str(binary)], capture_output=True, text=True)
     if result.returncode:
         return None
-    identity = subprocess.run(["otool", "-D", str(binary)], capture_output=True, text=True)
+    identity = subprocess.run(["otool", "-arch", arch, "-D", str(binary)], capture_output=True, text=True)
     own_ids = {line.strip() for line in identity.stdout.splitlines()[1:]}
     return [dependency for line in result.stdout.splitlines()[1:]
             if (dependency := line.strip().split(" (compatibility version", 1)[0]) not in own_ids]
 
 
-def package(build: Path, destination: Path, deploy_tool: Path) -> None:
+def package(build: Path, destination: Path, deploy_tool: Path, libarchive_prefix: Path | None = None) -> None:
     destination = destination.resolve()
+    external_prefixes = ("/opt/homebrew/", "/usr/local/")
+    if libarchive_prefix:
+        external_prefixes += (f"{libarchive_prefix.absolute()}/", f"{libarchive_prefix.resolve()}/")
     if not destination.is_relative_to(ROOT) or destination.exists():
         raise ValueError("Output must be a new .app inside the workspace")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +82,7 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
         # install_name_tool invalidates the previous signature; re-sign the final bundle.
         subprocess.run(["codesign", "--remove-signature", str(binary)], capture_output=True)
         for dependency in dependencies:
-            if not dependency.startswith(("/opt/homebrew/", "/usr/local/")):
+            if not dependency.startswith(external_prefixes):
                 continue
             source = Path(dependency)
             if ".framework/" in dependency:
@@ -102,7 +108,7 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
             subprocess.run(["install_name_tool", "-change", dependency, f"@loader_path/{relative}", str(binary)], check=True)
     for binary in seen:
         dependencies = imports(binary)
-        if dependencies and any(p.startswith(("/opt/homebrew/", "/usr/local/")) for p in dependencies):
+        if dependencies and any(p.startswith(external_prefixes) for p in dependencies):
             raise RuntimeError(f"Non-portable dependency remains in {binary}")
         for dependency in dependencies or []:
             for prefix, base in (("@rpath/", frameworks), ("@loader_path/", binary.parent),
@@ -119,6 +125,10 @@ def package(build: Path, destination: Path, deploy_tool: Path) -> None:
         shutil.copy2(ROOT / filename, resources / filename)
     for source in (ROOT / "assets/fonts").glob("OFL-*.txt"):
         shutil.copy2(source, licenses / source.name)
+    if libarchive_prefix:
+        archive_license = libarchive_prefix / "share/licenses/libarchive/COPYING"
+        if archive_license.is_file():
+            shutil.copy2(archive_license, licenses / "libarchive-COPYING.txt")
     for formula in ("qtbase", "libarchive", "tomlplusplus", "yaml-cpp", "openssl@3", "pcre2", "zstd", "xz", "lz4", "brotli", "double-conversion", "harfbuzz", "freetype", "libpng"):
         result = subprocess.run(["brew", "--prefix", formula], capture_output=True, text=True)
         if result.returncode:
@@ -139,5 +149,6 @@ if __name__ == "__main__":
     parser.add_argument("--build", type=Path, default=ROOT / "build")
     parser.add_argument("--output", type=Path, default=ROOT / "dist/LetsPlayMC.app")
     parser.add_argument("--deploy-tool", type=Path, required=True)
+    parser.add_argument("--libarchive-prefix", type=Path)
     args = parser.parse_args()
-    package(args.build.resolve(), args.output, args.deploy_tool)
+    package(args.build.resolve(), args.output, args.deploy_tool, args.libarchive_prefix)
