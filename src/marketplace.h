@@ -51,6 +51,7 @@ private:
     int m_pendingSearch = 0;
     QStringList m_searchErrors;
     QVector<MarketplaceItem> m_searchItems;
+    QString m_searchSort;
     QSaveFile *m_output = nullptr;
     QString m_outputPath;
     QQueue<QString> m_nameQueue;
@@ -65,7 +66,7 @@ private:
                         const QString &sort, int offset);
     void searchCurseForge(quint64 generation, const QString &projectType, const QString &query,
                           const QString &gameVersion, const QString &category, const QStringList &loaders,
-                          const QString &key, int offset);
+                          const QString &key, const QString &sort, int offset);
     void completeSearch(quint64 generation, const QVector<MarketplaceItem> &items, const QString &error = {});
     void fetchCurseForgeDownload(const MarketplaceItem &item, const QString &gameVersion,
                                 const QStringList &loaders, const QString &key);

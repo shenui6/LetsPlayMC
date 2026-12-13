@@ -48,13 +48,13 @@ QVector<MarketplaceItem> modrinthItems(const QByteArray &body) {
     }
     return result;
 }
-QVector<MarketplaceItem> curseForgeItems(const QByteArray &body) {
+QVector<MarketplaceItem> curseForgeItems(const QByteArray &body,const QString &projectType) {
     QVector<MarketplaceItem> result;
     const auto doc=QJsonDocument::fromJson(body);
     for(const auto &value:doc.object().value("data").toArray()){
         const auto o=value.toObject();MarketplaceItem item;
         item.source="CurseForge";item.id=QString::number(o.value("id").toInteger());item.slug=text(o,"slug");
-        item.projectType="mod";item.title=text(o,"name");item.description=text(o,"summary");
+        item.projectType=projectType;item.title=text(o,"name");item.description=text(o,"summary");
         item.iconUrl=text(o.value("logo").toObject(),"url");item.modified=text(o,"dateModified");
         item.downloads=qint64(o.value("downloadCount").toDouble());
         const auto files=o.value("latestFiles").toArray();if(!files.isEmpty())item.latestVersion=text(files.first().toObject(),"displayName");
@@ -82,21 +82,24 @@ QNetworkRequest Marketplace::request(const QUrl &url,const QString &key) const{
 }
 void Marketplace::search(const QString &source,const QString &projectType,const QString &query,
                          const QString &gameVersion,const QString &category,const QStringList &loaders,const QString &key,const QString &sort,int offset){
-    ++m_generation;m_pendingSearch=0;m_searchErrors.clear();m_searchItems.clear();const auto generation=m_generation;
+    ++m_generation;m_pendingSearch=0;m_searchErrors.clear();m_searchItems.clear();m_searchSort=sort;const auto generation=m_generation;
     const bool useModrinth=source=="全部"||source=="Modrinth";
     const bool useCurseForge=source=="全部"||source=="CurseForge";
+    const bool curseForgeHasPlatformFilter=projectType!="plugin"||loaders.isEmpty();
+    const bool searchCurse=useCurseForge&&!key.isEmpty()&&curseForgeHasPlatformFilter;
     if(useModrinth)++m_pendingSearch;
-    if(useCurseForge&&!key.isEmpty())++m_pendingSearch;
-    if(useCurseForge&&key.isEmpty())m_searchErrors<<"CurseForge 需要 CurseForge API Key；本次仍可显示 Modrinth 结果。";
+    if(searchCurse)++m_pendingSearch;
+    if(useCurseForge&&!curseForgeHasPlatformFilter)m_searchErrors<<"CurseForge 无法按 Paper、Spigot 或 Bukkit 分别筛选，请使用 Modrinth。";
+    else if(useCurseForge&&key.isEmpty())m_searchErrors<<"CurseForge 需要 API Key，请到设置配置。";
     if(m_pendingSearch==0){emit searchFinished({},m_searchErrors.join("\n"));return;}
     if(useModrinth)searchModrinth(generation,projectType,query,gameVersion,category,loaders,sort,offset);
-    if(useCurseForge&&!key.isEmpty())searchCurseForge(generation,projectType,query,gameVersion,category,loaders,key,offset);
+    if(searchCurse)searchCurseForge(generation,projectType,query,gameVersion,category,loaders,key,sort,offset);
 }
 void Marketplace::completeSearch(quint64 generation,const QVector<MarketplaceItem> &items,const QString &error){
     if(generation!=m_generation)return;
     m_searchItems+=items;if(!error.isEmpty())m_searchErrors<<error;
     if(--m_pendingSearch>0)return;
-    std::stable_sort(m_searchItems.begin(),m_searchItems.end(),[](const auto &a,const auto &b){return a.downloads>b.downloads;});
+    if(m_searchSort=="downloads")std::stable_sort(m_searchItems.begin(),m_searchItems.end(),[](const auto &a,const auto &b){return a.downloads>b.downloads;});
     emit searchFinished(m_searchItems,m_searchErrors.join("\n"));
 }
 void Marketplace::searchModrinth(quint64 generation,const QString &type,const QString &query,const QString &game,const QString &category,const QStringList &loaders,const QString &sort,int offset){
@@ -104,14 +107,18 @@ void Marketplace::searchModrinth(quint64 generation,const QString &type,const QS
     q.addQueryItem("facets",searchFacets(type,game,category,loaders));url.setQuery(q);
     auto *reply=m_network.get(request(url));connect(reply,&QNetworkReply::finished,this,[this,reply,generation]{const auto body=reply->readAll();const QString error=reply->error()==QNetworkReply::NoError?QString():"Modrinth: "+reply->errorString();reply->deleteLater();completeSearch(generation,error.isEmpty()?modrinthItems(body):QVector<MarketplaceItem>{},error);});
 }
-void Marketplace::searchCurseForge(quint64 generation,const QString &type,const QString &query,const QString &game,const QString &category,const QStringList &loaders,const QString &key,int offset){
+void Marketplace::searchCurseForge(quint64 generation,const QString &type,const QString &query,const QString &game,const QString &category,const QStringList &loaders,const QString &key,const QString &sort,int offset){
     QUrl url("https://api.curseforge.com/v1/mods/search");QUrlQuery q;q.addQueryItem("gameId","432");q.addQueryItem("classId",type=="plugin"?"5":"6");q.addQueryItem("searchFilter",query);q.addQueryItem("pageSize","50");q.addQueryItem("index",QString::number(qMax(0,offset)));if(!game.isEmpty())q.addQueryItem("gameVersion",game);
+    if(sort!="relevance"){
+        q.addQueryItem("sortField",sort=="downloads"?"6":sort=="newest"?"11":"3");
+        q.addQueryItem("sortOrder","desc");
+    }
     const QString cat=cfCategory(category,type=="plugin");if(!cat.isEmpty())q.addQueryItem("categoryId",cat);if(!loaders.isEmpty()){const auto loader=cfLoader(loaders.first());if(!loader.isEmpty())q.addQueryItem("modLoaderType",loader);}url.setQuery(q);
-    auto *reply=m_network.get(request(url,key));connect(reply,&QNetworkReply::finished,this,[this,reply,generation]{const auto body=reply->readAll();const QString error=reply->error()==QNetworkReply::NoError?QString():"CurseForge: "+reply->errorString();reply->deleteLater();completeSearch(generation,error.isEmpty()?curseForgeItems(body):QVector<MarketplaceItem>{},error);});
+    auto *reply=m_network.get(request(url,key));connect(reply,&QNetworkReply::finished,this,[this,reply,generation,type]{const auto body=reply->readAll();const QString error=reply->error()==QNetworkReply::NoError?QString():"CurseForge: "+reply->errorString();reply->deleteLater();completeSearch(generation,error.isEmpty()?curseForgeItems(body,type):QVector<MarketplaceItem>{},error);});
 }
 void Marketplace::prepareDownload(const MarketplaceItem &item,const QString &game,const QStringList &loaders,const QString &key){
-    if(item.source=="CurseForge"){if(key.isEmpty()){emit filesReady(item,{},"CurseForge API Key 未配置。请在 CurseForge 开发者控制台申请个人密钥后，在此会话内输入；LetsPlayMC 不会保存或内置密钥。");return;}fetchCurseForgeDownload(item,game,loaders,key);return;}
-    QUrl url("https://api.modrinth.com/v2/project/"+item.id+"/version");QUrlQuery q;if(!game.isEmpty())q.addQueryItem("game_versions",QString("[\"%1\"]").arg(game));if(!loaders.isEmpty())q.addQueryItem("loaders",QJsonDocument(QJsonArray::fromStringList(loaders)).toJson(QJsonDocument::Compact));url.setQuery(q);
+    if(item.source=="CurseForge"){if(item.projectType=="plugin"&&!loaders.isEmpty()){emit filesReady(item,{},"CurseForge 无法验证所选插件平台，请使用 Modrinth。");return;}if(key.isEmpty()){emit filesReady(item,{},"CurseForge API Key 未配置。请在 CurseForge 开发者控制台申请个人密钥后，在此会话内输入；LetsPlayMC 不会保存或内置密钥。");return;}fetchCurseForgeDownload(item,game,loaders,key);return;}
+    QUrl url("https://api.modrinth.com/v2/project/"+item.id+"/version");QUrlQuery q;if(!game.isEmpty())q.addQueryItem("game_versions",QJsonDocument(QJsonArray{game}).toJson(QJsonDocument::Compact));if(!loaders.isEmpty())q.addQueryItem("loaders",QJsonDocument(QJsonArray::fromStringList(loaders)).toJson(QJsonDocument::Compact));url.setQuery(q);
     auto *reply=m_network.get(request(url));connect(reply,&QNetworkReply::finished,this,[this,reply,item]{const auto body=reply->readAll();const QString error=reply->error()==QNetworkReply::NoError?QString():reply->errorString();reply->deleteLater();if(!error.isEmpty()){emit filesReady(item,{},"Modrinth 版本查询失败："+error);return;}QVector<MarketplaceFile> result;const auto versions=QJsonDocument::fromJson(body).array();for(const auto &value:versions){const auto v=value.toObject();const auto files=v.value("files").toArray();for(const auto &entry:files){const auto file=entry.toObject();if(!file.value("primary").toBool()&&!result.isEmpty())continue;MarketplaceFile f;f.name=text(file,"filename");f.version=text(v,"version_number");f.url=text(file,"url");f.modified=text(v,"date_published");f.downloads=qint64(v.value("downloads").toDouble());if(!f.url.isEmpty())result.append(f);if(result.size()>=100)break;}if(result.size()>=100)break;}if(result.isEmpty()){emit filesReady(item,{},"没有找到符合当前 Minecraft 版本 / 加载器的文件。");return;}emit filesReady(item,result,{});});
 }
 void Marketplace::fetchCurseForgeDownload(const MarketplaceItem &item,const QString &game,const QStringList &loaders,const QString &key){

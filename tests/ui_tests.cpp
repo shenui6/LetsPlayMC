@@ -2,6 +2,7 @@
 #include "startupanimation.h"
 #include "brandlogo.h"
 #include "widgets.h"
+#include "downloadsources.h"
 #include "fixture_port.h"
 #include <QApplication>
 #include <QFontDatabase>
@@ -12,6 +13,11 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QStackedWidget>
+#include <QVariantAnimation>
+#include <QWheelEvent>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
@@ -149,18 +155,36 @@ private slots:
         auto *dark=window.findChild<QPushButton *>("darkTheme");
         auto *light=window.findChild<QPushButton *>("lightTheme");
         QVERIFY(dark); QVERIFY(light);
+        auto *back=window.findChild<QPushButton *>("navigationBack");QVERIFY(back);
+        auto *sidebar=window.findChild<QWidget *>("sidebar");QVERIFY(sidebar);
+        const int sidebarWidth=sidebar->width();
+        QTest::mouseClick(back,Qt::LeftButton);
+        auto *toast=window.findChild<QLabel *>("navigationToast");QVERIFY(toast&&toast->isVisible());
+        QCOMPARE(toast->text(),QString("您已在首页"));
+        QVERIFY(qAbs(toast->geometry().center().x()-toast->parentWidget()->rect().center().x())<=1);
+        QCOMPARE(sidebar->width(),sidebarWidth);
         window.showPage(4);
+        QVERIFY(!toast->isVisible());
+        auto *transition=window.findChild<QVariantAnimation *>("componentTransition");QVERIFY(transition);
+        QCOMPARE(transition->state(),QAbstractAnimation::Running);
         QTest::mouseClick(dark,Qt::LeftButton);
-        QVERIFY(window.findChild<QWidget *>("themeTransitionOverlay"));
+        QCOMPARE(transition->state(),QAbstractAnimation::Running);
         QVERIFY(dark->property("primary").toBool());
         QVERIFY(!light->property("primary").toBool());
         QCOMPARE(QSettings().value("ui/dark").toBool(),true);
         QTest::mouseClick(light,Qt::LeftButton);
         QVERIFY(!QSettings().value("ui/dark").toBool());
-        // Rapid reversals must replace the old snapshot rather than stack layers.
         QTest::mouseClick(dark,Qt::LeftButton);QTest::mouseClick(light,Qt::LeftButton);QTest::mouseClick(dark,Qt::LeftButton);
-        QCOMPARE(window.findChildren<QWidget *>("themeTransitionOverlay").size(),1);
+        QCOMPARE(window.findChildren<QVariantAnimation *>("componentTransition").size(),1);
         QVERIFY(QSettings().value("ui/dark").toBool());
+        QTRY_COMPARE(transition->state(),QAbstractAnimation::Stopped);
+        auto *accent=window.findChild<QComboBox *>("accentColor");QVERIFY(accent);
+        accent->setCurrentIndex((accent->currentIndex()+1)%accent->count());
+        QCOMPARE(transition->state(),QAbstractAnimation::Running);
+        QTest::mouseClick(back,Qt::LeftButton);
+        QCOMPARE(transition->state(),QAbstractAnimation::Running);
+        QCOMPARE(window.findChild<QStackedWidget *>()->currentIndex(),0);
+        QCOMPARE(sidebar->width(),sidebarWidth);
         QVERIFY(window.windowFlags().testFlag(Qt::FramelessWindowHint));
         QVERIFY(window.testAttribute(Qt::WA_TranslucentBackground));
         for(auto *label:window.findChildren<QLabel *>())QVERIFY(!label->text().contains("NATIVE"));
@@ -172,6 +196,58 @@ private slots:
         if(QGuiApplication::platformName()!="offscreen")QVERIFY(window.font().family().startsWith("Source Han Sans"));
         QCOMPARE(window.findChild<QLabel *>("heading")->font().family(),window.font().family());
         for(int page=0;page<6;++page)window.showPage(page);
+    }
+    void wheelSeparatesPageFromInputScrolling(){
+        MainWindow window(true);window.show();window.showPage(1);
+        const auto wheel=[](QWidget *target,int delta){
+            const QPoint position=target->rect().center();
+            QWheelEvent event(position,target->mapToGlobal(position),{},QPoint(0,delta),Qt::NoButton,
+                              Qt::NoModifier,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(target,&event);
+        };
+        auto *stack=window.findChild<QStackedWidget *>();QVERIFY(stack);
+        auto *page=qobject_cast<QScrollArea *>(stack->currentWidget());QVERIFY(page);
+        auto *name=window.findChild<QLineEdit *>("serverName");QVERIFY(name);
+        auto *port=window.findChild<QSpinBox *>("serverPort");QVERIFY(port);
+        auto *version=window.findChild<QComboBox *>("versionCombo");
+        QVERIFY(version);
+        QTRY_VERIFY(page->verticalScrollBar()->maximum()>0);
+        const auto text=name->text();
+        const auto value=port->value();
+        const auto index=version->currentIndex();
+        for(auto *target:{static_cast<QWidget *>(name),static_cast<QWidget *>(port),static_cast<QWidget *>(version)}){
+            page->verticalScrollBar()->setValue(0);
+            wheel(target,-120);
+            QVERIFY2(page->verticalScrollBar()->value()>0,qPrintable(target->objectName()));
+        }
+        QCOMPARE(name->text(),text);QCOMPARE(port->value(),value);QCOMPARE(version->currentIndex(),index);
+        window.showPage(4);
+        page=qobject_cast<QScrollArea *>(stack->currentWidget());QVERIFY(page);
+        auto *mirrors=window.findChild<QPlainTextEdit *>("coreMirrorList");QVERIFY(mirrors);
+        mirrors->setPlainText(QString("https://example.net\n").repeated(40));
+        page->ensureWidgetVisible(mirrors);
+        auto *pageScroll=page->verticalScrollBar();
+        auto *textScroll=mirrors->verticalScrollBar();
+        QTRY_VERIFY(textScroll->maximum()>0);
+        textScroll->setValue(0);
+        const int pagePosition=pageScroll->value();
+        wheel(mirrors->viewport(),-120);
+        QVERIFY(textScroll->value()>0);
+        QCOMPARE(pageScroll->value(),pagePosition);
+        textScroll->setValue(textScroll->maximum());
+        wheel(mirrors->viewport(),-120);
+        QCOMPARE(pageScroll->value(),pagePosition);
+    }
+
+    void mirrorsUseTheSamePrefixAndFallback(){
+        const QUrl original("https://github.com/example/core/releases/download/v1/core.jar");
+        const QStringList mirrors{"https://a.example/{url}","https://b.example/cache/"};
+        const QString direct=original.toString();
+        const QString a="https://a.example/"+direct,b="https://b.example/cache/"+direct;
+        QCOMPARE(DownloadSources::urls(original,DownloadSources::fastest,mirrors),QStringList({a,b,direct}));
+        QCOMPARE(DownloadSources::urls(original,DownloadSources::official,mirrors),QStringList({direct,a,b}));
+        QCOMPARE(DownloadSources::urls(original,DownloadSources::mirrorPrefix+"https://b.example/cache",mirrors),QStringList({b,a,direct}));
+        QCOMPARE(DownloadSources::urls(original,DownloadSources::fastest,mirrors,false),QStringList({direct}));
     }
     void frpAccountDialogsOpenAndCancel(){
         MainWindow window(false);window.show();window.showPage(4);
@@ -204,9 +280,24 @@ private slots:
         QCOMPARE(provider->itemData(provider->findText("OpenFRP"),Qt::UserRole+1).toString(),QString("https://console.openfrp.net/login"));
         QCOMPARE(provider->itemData(provider->findText("PassNAT"),Qt::UserRole+1).toString(),QString("https://dashboard.passnat.com/login"));
 
-        auto *source=window.findChild<QComboBox *>("coreSourcePreference");QVERIFY(source);QCOMPARE(source->count(),3);
-        auto *mirrorList=window.findChild<QPlainTextEdit *>("coreMirrorList");QVERIFY(mirrorList);auto *preset=window.findChild<QComboBox *>("coreMirrorPreset");QVERIFY(preset);auto *applyPreset=window.findChild<QPushButton *>("applyCoreMirrorPreset");QVERIFY(applyPreset);QVERIFY(window.findChild<QPushButton *>("saveCoreSources"));
-        preset->setCurrentIndex(0);QTest::mouseClick(applyPreset,Qt::LeftButton);QCOMPARE(mirrorList->toPlainText().split('\n').size(),3);preset->setCurrentIndex(1);QTest::mouseClick(applyPreset,Qt::LeftButton);QVERIFY(mirrorList->toPlainText().isEmpty());
+        const auto officialRows=window.findChildren<QLabel *>("fixedOfficialSource");
+        QCOMPARE(officialRows.size(),2);
+        QVERIFY(!window.findChild<QComboBox *>("coreMirrorPreset"));
+        for(const auto &name:QStringList{"core","update"}){
+            auto *source=window.findChild<QComboBox *>(name+"SourcePreference");QVERIFY(source);
+            auto *mirrors=window.findChild<QPlainTextEdit *>(name+"MirrorList");QVERIFY(mirrors);
+            auto *official=mirrors->parentWidget()->findChild<QLabel *>("fixedOfficialSource");QVERIFY(official);
+            QCOMPARE(official->text(),QString("官方源"));
+            mirrors->setPlainText("https://example.net/{url}\nhttps://second.example");
+            QCOMPARE(source->itemText(0),DownloadSources::fastest);
+            QCOMPARE(source->itemText(1),DownloadSources::official);
+            QCOMPARE(source->itemText(2),DownloadSources::mirrorPrefix+"https://example.net");
+            const auto group=name=="core"?"core":"updates";
+            QCOMPARE(QSettings().value(QString(group)+"/mirrors").toStringList(),QStringList({"https://example.net","https://second.example"}));
+            mirrors->clear();
+            QCOMPARE(source->count(),2);
+            QCOMPARE(official->text(),QString("官方源"));
+        }
         auto *filters=window.findChild<QListWidget *>("serverCoreFilters");QVERIFY(filters);QVERIFY(window.findChild<QTableWidget *>("serverTable"));QVERIFY(window.styleSheet().contains("QTableWidget#serverTable"));QVERIFY(window.styleSheet().contains("QListWidget#serverCoreFilters::item:selected"));
         window.showPage(8);QVERIFY(window.findChild<QComboBox *>("tunnelProvider"));QVERIFY(window.findChild<QSpinBox *>("tunnelPublicPort"));QVERIFY(window.findChild<QPushButton *>("autoConfigureTunnel"));
     }
@@ -221,13 +312,15 @@ private slots:
         const auto jar=temp.filePath("server.jar");
         QVERIFY(fixtureJar(jar,{{"META-INF/MANIFEST.MF","Main-Class: example.Main\n"}}));
         auto *manager=window.findChild<ServerManager *>();QVERIFY(manager);
-        ServerProfile p;p.name="Marketplace fixture";p.core="custom";p.gameVersion="1.21.11";p.directory=temp.path();
+        ServerProfile p;p.name="Marketplace fixture";p.core="fabric";p.gameVersion="1.21.11";p.directory=temp.path();
         manager->importServer(p,jar,true);
         const int target=server->findText(p.name+" · "+p.gameVersion);QVERIFY(target>0);
         const auto id=server->itemData(target).toString();
         const auto cleanup=qScopeGuard([&]{manager->removeProfile(id);});
         version->setCurrentText("1.20.1");server->setCurrentIndex(target);
-        QCOMPARE(version->currentText(),p.gameVersion);QVERIFY(!version->isEnabled());
+        QCOMPARE(version->currentText(),p.gameVersion+"（此服务器的版本已锁定）");QVERIFY(!version->isEnabled());
+        auto *loader=window.findChild<QComboBox *>("marketLoader");QVERIFY(loader);
+        QCOMPARE(loader->currentText(),QString("Fabric"));QVERIFY(!loader->isEnabled());
         server->setCurrentIndex(0);
         QCOMPARE(version->currentText(),QString("1.20.1"));QVERIFY(version->isEnabled());
         auto *key=window.findChild<QLineEdit *>("curseForgeApiKey");QVERIFY(key);QVERIFY(!key->isVisible());QVERIFY(window.findChild<QPushButton *>("marketDownloadButton"));
@@ -235,8 +328,20 @@ private slots:
         auto *curse=model->item(source->findText("CurseForge"));QVERIFY(!curse->isEnabled());
         window.showPage(4);QVERIFY(key->isVisible());key->setText("test-fixture");QVERIFY(curse->isEnabled());
         source->setCurrentText("CurseForge");key->clear();QVERIFY(!curse->isEnabled());QCOMPARE(source->currentText(),QString("Modrinth"));
-        window.showPage(111);QCOMPARE(window.findChild<QLabel *>("marketStatus")->text(),QString("选择来源、类型与版本后搜索。选择服务器时会锁定其 Minecraft 版本。"));
-        QVERIFY(window.findChild<QPushButton *>("backFromDownloads"));
+        ServerProfile paper=p;paper.name="Paper fixture";paper.core="paper";paper.directory=temp.filePath("paper");
+        manager->importServer(paper,jar,true);
+        window.showPage(111);
+        auto *serverModel=qobject_cast<QStandardItemModel *>(server->model());QVERIFY(serverModel);
+        const int fabric=server->findData(id);QVERIFY(fabric>0);QVERIFY(!serverModel->item(fabric)->isEnabled());
+        const int paperRow=server->findText(paper.name+" · "+paper.gameVersion);QVERIFY(paperRow>0);
+        const auto paperId=server->itemData(paperRow).toString();
+        const auto cleanupPaper=qScopeGuard([&]{manager->removeProfile(paperId);});
+        QVERIFY(loader->findText("Bukkit")>0);QVERIFY(loader->findText("Spigot")>0);
+        server->setCurrentIndex(paperRow);QCOMPARE(loader->currentText(),QString("Paper"));QVERIFY(!loader->isEnabled());
+        QCOMPARE(window.findChild<QComboBox *>("marketSort")->currentData().toString(),QString("downloads"));
+        QCOMPARE(window.findChild<QLabel *>("marketStatus")->text(),QString("选择来源、类型与版本后搜索。选择服务器时会锁定其 Minecraft 版本。"));
+        QVERIFY(!window.findChild<QPushButton *>("backFromDownloads"));
+        QVERIFY(window.findChild<QPushButton *>("navigationBack"));
         auto *search=window.findChild<QPushButton *>("marketSearchButton");QVERIFY(search);QTest::mouseClick(search,Qt::LeftButton);
         QVERIFY(window.findChild<QLabel *>("marketStatus")->text().contains("离线模式"));
     }

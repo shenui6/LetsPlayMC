@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "widgets.h"
+#include "downloadsources.h"
 #include "brandlogo.h"
 #include "corecatalog.h"
 #include "portinspector.h"
@@ -23,6 +24,7 @@
 #include <QNetworkReply>
 #include <QPainter>
 #include <QPainterPath>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -41,6 +43,11 @@ void populateJavaChoices(QComboBox *combo,const QList<JavaRuntime> &runtimes){
         combo->setItemData(combo->count()-1,r.path,Qt::ToolTipRole);
     }
     setJavaChoice(combo,current);
+}
+QString marketplacePlatform(const ServerProfile &profile,bool plugin){
+    const auto known=JarInspection::knownCore(profile.core);
+    const auto detected=plugin?profile.pluginApi:profile.modLoader;
+    return (detected.isEmpty()?(plugin?known.pluginApi:known.modLoader):detected).toLower();
 }
 QString buildOriginLabel(){
     return LETSPLAYMC_OFFICIAL_BUILD?QStringLiteral("官方构建"):QStringLiteral("非官方构建");
@@ -62,6 +69,98 @@ void heading(QVBoxLayout *layout,const QString &title,const QString &description
     auto *l=new QVBoxLayout;l->setSpacing(6);l->addWidget(label(title,"heading"));l->addWidget(label(description,nullptr,true));layout->addLayout(l);
 }
 QVBoxLayout *cardLayout(QFrame *card) {auto *l=new QVBoxLayout(card);l->setContentsMargins(22,20,22,20);l->setSpacing(14);return l;}
+QComboBox *addDownloadSources(QVBoxLayout *layout, const QString &key, const QString &name,
+                              QPlainTextEdit **editor = nullptr) {
+    auto *row=new QHBoxLayout;
+    auto *choice=new QComboBox;
+    choice->setObjectName(name+"SourcePreference");
+    row->addWidget(label("下载源优先级"));row->addWidget(choice,1);layout->addLayout(row);
+
+    auto *field=new QFrame;
+    field->setObjectName("mirrorField");
+    auto *fieldLayout=new QVBoxLayout(field);
+    fieldLayout->setContentsMargins(0,0,0,0);fieldLayout->setSpacing(0);
+    auto *official=label("官方源","fixedOfficialSource",true);
+    official->setAccessibleDescription("官方源固定保留，下面的镜像地址可编辑");
+    fieldLayout->addWidget(official);
+    auto *mirrors=new Ui::MultilineEdit;
+    mirrors->setObjectName(name+"MirrorList");
+    mirrors->setMaximumHeight(94);
+    mirrors->setPlaceholderText("每行一个 HTTPS 镜像地址，例如 https://ghproxy.net");
+    fieldLayout->addWidget(mirrors);
+    layout->addWidget(field);
+    if(editor)*editor=mirrors;
+
+    QSettings settings;
+    const auto bases=DownloadSources::mirrorBases(settings.value(key+"/mirrors",DownloadSources::defaults).toStringList());
+    const auto fillChoices=[choice](const QStringList &items,const QString &selected){
+        QSignalBlocker blocker(choice);
+        choice->clear();
+        choice->addItems({DownloadSources::fastest,DownloadSources::official});
+        for(const auto &item:items)choice->addItem(DownloadSources::mirrorPrefix+item);
+        choice->setCurrentText(DownloadSources::preference(selected,items));
+    };
+    auto *invalidAddress=label("已忽略无效的镜像地址，请填写完整的 HTTPS 地址。","notice",true);
+    invalidAddress->hide();
+    layout->addWidget(invalidAddress);
+    mirrors->setPlainText(bases.join('\n'));
+    fillChoices(bases,settings.value(key+"/sourcePreference").toString());
+    QObject::connect(choice,&QComboBox::currentTextChanged,choice,[key](const QString &text){
+        QSettings().setValue(key+"/sourcePreference",text);
+    });
+    // Leave the editor and its caret alone while typing.
+    QObject::connect(mirrors,&QPlainTextEdit::textChanged,choice,[key,choice,mirrors,invalidAddress,fillChoices]{
+        const auto lines=mirrors->toPlainText().split('\n');
+        const auto items=DownloadSources::mirrorBases(lines);
+        invalidAddress->setVisible(std::any_of(lines.cbegin(),lines.cend(),[](const QString &line){
+            return !line.trimmed().isEmpty()&&DownloadSources::mirrorBase(line).isEmpty();
+        }));
+        QSettings settings;
+        fillChoices(items,settings.value(key+"/sourcePreference",choice->currentText()).toString());
+        settings.setValue(key+"/mirrors",items);
+    });
+    return choice;
+}
+class ComponentMotion final : public QGraphicsEffect {
+public:
+    ComponentMotion(int delay,QWidget *parent):QGraphicsEffect(parent),m_delay(delay) {}
+    void setTime(int elapsed) {
+        m_time=qBound(0,elapsed-m_delay,320);
+        update();
+    }
+protected:
+    QRectF boundingRectFor(const QRectF &rect) const override { return rect.adjusted(0,-5,0,13); }
+    void draw(QPainter *painter) override {
+        const auto ease=[](qreal from,qreal to,qreal fraction){
+            return from+(to-from)*QEasingCurve(QEasingCurve::InOutSine).valueForProgress(fraction);
+        };
+        qreal offset;
+        if(m_time<95)offset=ease(-3,10,m_time/95.0);
+        else if(m_time<220)offset=ease(10,-2.5,(m_time-95)/125.0);
+        else offset=ease(-2.5,0,(m_time-220)/100.0);
+        painter->save();
+        painter->translate(0,offset);
+        painter->setOpacity(painter->opacity()*qMin(1.0,0.68+m_time/420.0));
+        drawSource(painter);
+        painter->restore();
+    }
+private:
+    int m_delay;
+    int m_time=0;
+};
+
+void collectComponents(QLayout *layout,QWidget *clip,QList<QWidget *> &components) {
+    if(!layout)return;
+    layout->activate();
+    for(int i=0;i<layout->count();++i){
+        auto *item=layout->itemAt(i);
+        if(auto *group=item->layout())collectComponents(group,clip,components);
+        else if(auto *widget=item->widget();widget&&widget->isVisibleTo(clip)&&!widget->graphicsEffect()){
+            const QRect bounds(widget->mapTo(clip,QPoint()),widget->size());
+            if(bounds.intersects(clip->rect()))components<<widget;
+        }
+    }
+}
 void clearLayout(QLayout *layout) {
     while(auto *item=layout->takeAt(0)){if(item->layout()){clearLayout(item->layout());delete item->layout();}if(item->widget())delete item->widget();delete item;}
 }
@@ -165,6 +264,7 @@ MainWindow::MainWindow(bool offline,QWidget *parent):QMainWindow(parent),m_manag
     setAttribute(Qt::WA_TranslucentBackground);setAcceptDrops(true);
     setMinimumSize(1000,740);resize(1220,840);
     setWindowIcon(Ui::brandIcon());
+    m_updater=new Updater(this);
     auto *outer=new QWidget;auto *outerLayout=new QVBoxLayout(outer);outerLayout->setContentsMargins(12,12,12,12);
     m_surface=new Ui::Surface;outerLayout->addWidget(m_surface);setCentralWidget(outer);
     auto *shadow=new QGraphicsDropShadowEffect;shadow->setBlurRadius(24);shadow->setOffset(0,4);shadow->setColor(QColor(18,37,64,36));m_surface->setGraphicsEffect(shadow);
@@ -174,22 +274,26 @@ MainWindow::MainWindow(bool offline,QWidget *parent):QMainWindow(parent),m_manag
     m_sidebar=new QWidget;m_sidebar->setObjectName("sidebar");m_sidebar->setFixedWidth(198);
     auto *side=new QVBoxLayout(m_sidebar);side->setContentsMargins(8,13,8,10);side->setSpacing(4);
     m_navContainer=new QWidget;m_navLayout=new QVBoxLayout(m_navContainer);m_navLayout->setContentsMargins(0,0,0,0);m_navLayout->setSpacing(6);side->addWidget(m_navContainer,1);
-    m_nav=new QButtonGroup(this);m_nav->setExclusive(true);connect(m_nav,&QButtonGroup::idClicked,this,[this](int id){if(id==105)showPage(8);else if(id==112)showPage(0);else showPage(id);});
+    m_nav=new QButtonGroup(this);m_nav->setExclusive(true);connect(m_nav,&QButtonGroup::idClicked,this,[this](int id){if(id==105)showPage(8);else showPage(id);});
     auto *versionLabel=label(QString("v%1  ·  by shenshui6").arg(QStringLiteral(LETSPLAYMC_VERSION)),nullptr,true);versionLabel->setObjectName("appVersion");side->addWidget(versionLabel);
     rebuildNavigation();
     shell->addWidget(m_sidebar);
     auto *content=new QWidget;auto *right=new QVBoxLayout(content);right->setContentsMargins(0,0,0,0);right->setSpacing(0);
     m_titlebar=new QWidget;m_titlebar->setObjectName("titlebar");m_titlebar->setFixedHeight(48);m_titlebar->installEventFilter(this);
     auto *top=new QHBoxLayout(m_titlebar);top->setContentsMargins(12,4,8,4);
-    auto *menu=button("",Ui::Symbol::SidebarCollapse);menu->setObjectName("windowButton");menu->setToolTip("收起侧栏");menu->setAccessibleName(menu->toolTip());menu->setFixedSize(34,32);top->addWidget(menu);
-    connect(menu,&QPushButton::clicked,this,[this,versionLabel,menu]{
-        m_sidebarCollapsed=!m_sidebarCollapsed;
-        m_sidebar->setFixedWidth(m_sidebarCollapsed?60:198);
-        versionLabel->setVisible(!m_sidebarCollapsed);
-        menu->setIcon(Ui::icon(m_sidebarCollapsed?Ui::Symbol::SidebarExpand:Ui::Symbol::SidebarCollapse,QColor("#7a91b1"),17));
-        menu->setToolTip(m_sidebarCollapsed?"展开侧栏":"收起侧栏");menu->setAccessibleName(menu->toolTip());
-        rebuildNavigation();
-    });
+    m_navigationBack=button("",Ui::Symbol::Back);
+    m_navigationBack->setObjectName("navigationBack");
+    m_navigationBack->setFixedSize(34,32);
+    top->addWidget(m_navigationBack);
+    connect(m_navigationBack,&QPushButton::clicked,this,&MainWindow::navigateBack);
+    m_toast=new QLabel(m_surface);
+    m_toast->setObjectName("navigationToast");
+    m_toast->setAlignment(Qt::AlignCenter);
+    m_toast->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_toast->hide();
+    m_toastTimer=new QTimer(this);
+    m_toastTimer->setSingleShot(true);
+    connect(m_toastTimer,&QTimer::timeout,m_toast,&QWidget::hide);
     auto *logo=new QLabel;logo->setPixmap(Ui::brandIcon().pixmap(24,24));top->addWidget(logo);
     auto *brand=label("LetsPlayMC","appBrand");brand->setAttribute(Qt::WA_TransparentForMouseEvents);top->addWidget(brand);
     m_pageCaption=label("工作台",nullptr,true);m_pageCaption->setAttribute(Qt::WA_TransparentForMouseEvents);top->addWidget(m_pageCaption);top->addStretch();
@@ -240,7 +344,6 @@ MainWindow::MainWindow(bool offline,QWidget *parent):QMainWindow(parent),m_manag
     });
     connect(&m_manager,&ServerManager::logLine,this,[this](const QString &id,const QString &line){auto &logs=m_logs[id];logs.append(line);while(logs.size()>3000)logs.removeFirst();if(selectedConsoleId()==id)m_console->appendPlainText(line);if(line.startsWith("[LetsPlayMC] 备份完成：")){m_globalStatus->setText(line);m_globalStatus->setToolTip(line);}});
     QSettings settings;const QString savedMode=settings.value("ui/themeMode",settings.contains("ui/dark")?(settings.value("ui/dark").toBool()?"dark":"light"):"system").toString();m_accentValue=settings.value("ui/accent","#1677ff").toString();setThemeMode(savedMode,false);updateProfiles();showPage(0);
-    m_updater=new Updater(this);
     connect(m_updater,&Updater::statusChanged,this,[this](const QString &text){if(m_updateStatus)m_updateStatus->setText(text);if(m_updateDialogStatus)m_updateDialogStatus->setText(text);});
     connect(m_updater,&Updater::downloadProgress,this,[this](qint64 received,qint64 total){if(!m_updateDownloadProgress)return;if(total>0){m_updateDownloadProgress->setRange(0,100);m_updateDownloadProgress->setValue(int(qBound(qint64(0),received*100/total,qint64(100))));m_updateDialogStatus->setText(QString("正在下载更新… %1 / %2 MB").arg(received/(1024*1024)).arg(total/(1024*1024)));}else{m_updateDownloadProgress->setRange(0,0);m_updateDialogStatus->setText("正在接收更新数据…");}});
     connect(m_updater,&Updater::failed,this,[this](const QString &text){if(m_updateStatus)m_updateStatus->setText(text);if(m_downloadUpdate)m_downloadUpdate->setEnabled(m_updater->hasUpdate());if(m_updateDialogStatus)m_updateDialogStatus->setText("更新失败："+text);if(m_updateDownloadProgress)m_updateDownloadProgress->setRange(0,100);if(m_updateDialogClose){m_updateDialogClose->setEnabled(true);m_updateDialogClose->setText("关闭");}if(!m_offline)message(text,true);});
@@ -962,22 +1065,24 @@ QWidget *MainWindow::downloadPage(){
     m_marketQuery=new QLineEdit;m_marketQuery->setObjectName("marketSearchQuery");m_marketQuery->setPlaceholderText("资源名称或关键词");m_marketQuery->setClearButtonEnabled(true);addFilter(0,0,"名称",m_marketQuery);
     m_marketSource=new QComboBox;m_marketSource->setObjectName("marketSource");m_marketSource->addItems({"全部","Modrinth","CurseForge"});addFilter(0,2,"来源",m_marketSource);
     m_marketCategory=new QComboBox;m_marketCategory->setObjectName("marketCategory");addFilter(1,2,"类型",m_marketCategory);
-    m_marketSort=new QComboBox;m_marketSort->setObjectName("marketSort");m_marketSort->addItem("相关度","relevance");m_marketSort->addItem("下载量","downloads");m_marketSort->addItem("最近上传","newest");m_marketSort->addItem("最近更新","updated");addFilter(2,2,"排序",m_marketSort);
+    m_marketSort=new QComboBox;m_marketSort->setObjectName("marketSort");m_marketSort->addItem("下载量","downloads");m_marketSort->addItem("相关度","relevance");m_marketSort->addItem("最近上传","newest");m_marketSort->addItem("最近更新","updated");addFilter(2,2,"排序",m_marketSort);
     auto *versionFields=new QWidget;auto *versions=new QGridLayout(versionFields);versions->setContentsMargins(0,0,0,0);versions->setSpacing(8);versions->setColumnStretch(0,1);versions->setColumnStretch(1,1);versions->setColumnMinimumWidth(0,105);versions->setColumnMinimumWidth(1,105);
     m_marketVersion=new QComboBox;m_marketVersion->setObjectName("marketVersion");m_marketVersion->setEditable(true);m_marketVersion->setInsertPolicy(QComboBox::NoInsert);m_marketVersion->addItem("全部版本");m_marketVersion->addItems({"1.21.11","1.21.10","1.21.9","1.21.8","1.21.7","1.21.6","1.21.5","1.21.4","1.21.1","1.20.6","1.20.4","1.20.1","1.19.4","1.18.2","1.16.5"});m_marketVersion->setToolTip("可从列表选择或输入 Minecraft 版本");m_marketVersion->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);versions->addWidget(m_marketVersion,0,0);
     m_marketServer=new QComboBox;m_marketServer->setObjectName("marketServer");m_marketServer->setAccessibleName("服务器");m_marketServer->setToolTip("选择服务器后使用其 Minecraft 版本");m_marketServer->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);m_marketServer->addItem("不选择服务器",QString());versions->addWidget(m_marketServer,0,1);
     addFilter(1,0,"版本",versionFields);m_marketVersion->setAccessibleName("Minecraft 版本");
-    m_marketLoader=new QComboBox;m_marketLoader->setObjectName("marketLoader");m_marketLoader->addItems({"全部加载器","Fabric","Forge","NeoForge","Quilt"});auto *loaderCaption=label("加载器");loaderCaption->setObjectName("marketLoaderCaption");filters->addWidget(loaderCaption,2,0);filters->addWidget(m_marketLoader,2,1);form->addLayout(filters);
+    m_marketLoader=new QComboBox;m_marketLoader->setObjectName("marketLoader");
+    auto *loaderCaption=label("加载器");loaderCaption->setObjectName("marketLoaderCaption");loaderCaption->setBuddy(m_marketLoader);filters->addWidget(loaderCaption,2,0);filters->addWidget(m_marketLoader,2,1);form->addLayout(filters);
+    updateMarketplacePlatforms();
     auto *actions=new QHBoxLayout;auto *search=button("搜索",Ui::Symbol::Search,true);search->setObjectName("marketSearchButton");auto *reset=button("重置条件",Ui::Symbol::Refresh);reset->setObjectName("marketResetFilters");search->setMinimumWidth(120);reset->setMinimumWidth(120);actions->addWidget(search);actions->addWidget(reset);actions->addStretch();form->addLayout(actions);
-    connect(reset,&QPushButton::clicked,this,[this]{m_marketQuery->clear();m_marketServer->setCurrentIndex(0);m_marketVersion->setCurrentIndex(0);m_marketCategory->setCurrentIndex(0);m_marketSort->setCurrentIndex(0);m_marketLoader->setCurrentIndex(0);m_marketSource->setCurrentText("Modrinth");m_marketPage=0;});
+    connect(reset,&QPushButton::clicked,this,[this]{m_marketQuery->clear();m_marketServer->setCurrentIndex(0);m_marketVersion->setCurrentIndex(0);m_marketCategory->setCurrentIndex(0);m_marketSort->setCurrentIndex(0);m_marketLoader->setCurrentIndex(0);m_marketSource->setCurrentText("Modrinth");m_marketPage=0;if(!m_offline)searchMarketplace();});
     updateMarketplaceSources();
     layout->addWidget(toolbar);
     auto *statusRow=new QHBoxLayout;m_marketStatus=label("选择来源、类型与版本后搜索。选择服务器时会锁定其 Minecraft 版本。",nullptr,true);m_marketStatus->setObjectName("marketStatus");statusRow->addWidget(m_marketStatus,1);m_marketPrev=button("上一页",Ui::Symbol::Back);m_marketPrev->setObjectName("marketPreviousPage");m_marketPrev->setEnabled(false);statusRow->addWidget(m_marketPrev);m_marketNext=button("下一页",Ui::Symbol::Arrow);m_marketNext->setObjectName("marketNextPage");statusRow->addWidget(m_marketNext);m_marketProgress=new QProgressBar;m_marketProgress->setObjectName("marketProgress");m_marketProgress->setRange(0,100);m_marketProgress->setMaximumWidth(170);m_marketProgress->hide();statusRow->addWidget(m_marketProgress);m_marketDownload=button("下载并安装",Ui::Symbol::Download,true);m_marketDownload->setObjectName("marketDownloadButton");m_marketDownload->setEnabled(false);statusRow->addWidget(m_marketDownload);layout->addLayout(statusRow);
     m_marketResults=new QTreeWidget;m_marketResults->setObjectName("marketResults");m_marketResults->setColumnCount(6);m_marketResults->setHeaderLabels({"资源名称","版本 / 支持版本","简介","下载量","最近上传","来源"});m_marketResults->setRootIsDecorated(false);m_marketResults->setAlternatingRowColors(false);m_marketResults->setSelectionMode(QAbstractItemView::SingleSelection);m_marketResults->setUniformRowHeights(true);m_marketResults->header()->setSectionResizeMode(0,QHeaderView::ResizeToContents);m_marketResults->header()->setSectionResizeMode(2,QHeaderView::Stretch);m_marketResults->setColumnWidth(1,150);m_marketResults->setColumnWidth(3,100);m_marketResults->setColumnWidth(4,145);m_marketResults->setColumnWidth(5,100);layout->addWidget(m_marketResults,1);
     auto categories=[this]{m_marketCategory->clear();m_marketCategory->addItem("全部类型",QString());if(m_downloadType=="mod")for(const auto &p:QList<QPair<QString,QString>>{{"冒险","adventure"},{"装饰","decoration"},{"工具","utility"},{"技术","technology"},{"魔法","magic"},{"世界生成","worldgen"},{"前置库","library"},{"优化","optimization"},{"存储","storage"},{"食物","food"}})m_marketCategory->addItem(p.first,p.second);else for(const auto &p:QList<QPair<QString,QString>>{{"管理工具","admin-tools"},{"经济","economy"},{"游戏机制","game-mechanics"},{"小游戏","minigame"},{"保护","protection"}})m_marketCategory->addItem(p.first,p.second);};categories();
-    connect(search,&QPushButton::clicked,this,[this]{m_marketPage=0;searchMarketplace();});connect(m_marketQuery,&QLineEdit::returnPressed,this,[this]{m_marketPage=0;searchMarketplace();});connect(m_marketSort,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{m_marketPage=0;});connect(m_marketCategory,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{m_marketPage=0;});connect(m_marketPrev,&QPushButton::clicked,this,[this]{if(m_marketPage>0){--m_marketPage;searchMarketplace();}});connect(m_marketNext,&QPushButton::clicked,this,[this]{++m_marketPage;searchMarketplace();});connect(m_marketServer,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{updateDownloadTarget();});connect(m_marketSource,&QComboBox::currentTextChanged,this,[this]{m_marketPage=0;});connect(m_marketDownload,&QPushButton::clicked,this,&MainWindow::downloadMarketplaceItem);connect(m_marketResults,&QTreeWidget::itemSelectionChanged,this,[this]{m_marketDownload->setEnabled(!m_marketBusy&&m_marketResults->currentItem()!=nullptr);});connect(m_marketResults,&QTreeWidget::itemDoubleClicked,this,[this]{downloadMarketplaceItem();});
+    connect(search,&QPushButton::clicked,this,[this]{m_marketPage=0;searchMarketplace();});connect(m_marketQuery,&QLineEdit::returnPressed,this,[this]{m_marketPage=0;searchMarketplace();});connect(m_marketSort,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{m_marketPage=0;});connect(m_marketCategory,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{m_marketPage=0;});connect(m_marketPrev,&QPushButton::clicked,this,[this]{if(m_marketPage>0){--m_marketPage;searchMarketplace();}});connect(m_marketNext,&QPushButton::clicked,this,[this]{++m_marketPage;searchMarketplace();});connect(m_marketServer,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{updateDownloadTarget();m_marketPage=0;if(!m_offline)searchMarketplace();});connect(m_marketSource,&QComboBox::currentTextChanged,this,[this]{m_marketPage=0;});connect(m_marketDownload,&QPushButton::clicked,this,&MainWindow::downloadMarketplaceItem);connect(m_marketResults,&QTreeWidget::itemSelectionChanged,this,[this]{m_marketDownload->setEnabled(!m_marketBusy&&m_marketResults->currentItem()!=nullptr);});connect(m_marketResults,&QTreeWidget::itemDoubleClicked,this,[this]{downloadMarketplaceItem();});
     m_marketIcons=new QNetworkAccessManager(this);
-    connect(&m_marketplace,&Marketplace::searchFinished,this,[this](const QVector<MarketplaceItem> &items,const QString &msg){m_downloadItems=items;m_marketResults->clear();m_marketPrev->setEnabled(m_marketPage>0);m_marketNext->setEnabled(items.size()>=50);for(int i=0;i<items.size();++i){const auto &resource=items[i];const auto server=m_marketServer->currentData().toString().isEmpty()?QString("全部版本"):(m_marketVersion->currentText());const QString versions=resource.gameVersions.mid(0,4).join(", ");const QString version=resource.latestVersion.isEmpty()?(versions.isEmpty()?server:versions):resource.latestVersion;const auto uploaded=QDateTime::fromString(resource.modified,Qt::ISODate).toLocalTime();auto *entry=new QTreeWidgetItem(m_marketResults,{resource.title,version,resource.description.left(180),QLocale().toString(resource.downloads),uploaded.isValid()?uploaded.toString("yyyy-MM-dd HH:mm"):resource.modified,resource.source});entry->setData(0,Qt::UserRole,i);entry->setData(0,Qt::UserRole+1,resource.slug.isEmpty()?resource.title:resource.slug);entry->setToolTip(0,resource.title+"\n"+resource.slug);entry->setToolTip(2,resource.description);entry->setSizeHint(0,QSize(0,48));if(!resource.iconUrl.isEmpty()&&i<30){const QString projectId=resource.id;QNetworkRequest iconRequest(QUrl(resource.iconUrl));iconRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);auto *iconReply=m_marketIcons->get(iconRequest);connect(iconReply,&QNetworkReply::finished,this,[this,iconReply,i,projectId]{const auto image=QPixmap::fromImage(QImage::fromData(iconReply->readAll()));if(image.isNull()==false&&i<m_marketResults->topLevelItemCount()&&i<m_downloadItems.size()&&m_downloadItems[i].id==projectId)m_marketResults->topLevelItem(i)->setIcon(0,QIcon(image.scaled(32,32,Qt::KeepAspectRatio,Qt::SmoothTransformation)));iconReply->deleteLater();});}m_marketplace.resolveMcmodName(resource.slug.isEmpty()?resource.title:resource.slug);}m_marketStatus->setText((items.isEmpty()?"没有找到资源。":QString("找到 %1 个资源，选择一项查看并下载。 ").arg(items.size()))+msg);m_marketProgress->hide();});
+    connect(&m_marketplace,&Marketplace::searchFinished,this,[this](const QVector<MarketplaceItem> &items,const QString &msg){m_downloadItems=items;m_marketResults->clear();m_marketPrev->setEnabled(m_marketPage>0);m_marketNext->setEnabled(items.size()>=50);for(int i=0;i<items.size();++i){const auto &resource=items[i];const auto game=marketplaceGameVersion();const auto server=game.isEmpty()?QString("全部版本"):game;const QString versions=resource.gameVersions.mid(0,4).join(", ");const QString version=resource.latestVersion.isEmpty()?(versions.isEmpty()?server:versions):resource.latestVersion;const auto uploaded=QDateTime::fromString(resource.modified,Qt::ISODate).toLocalTime();auto *entry=new QTreeWidgetItem(m_marketResults,{resource.title,version,resource.description.left(180),QLocale().toString(resource.downloads),uploaded.isValid()?uploaded.toString("yyyy-MM-dd HH:mm"):resource.modified,resource.source});entry->setData(0,Qt::UserRole,i);entry->setData(0,Qt::UserRole+1,resource.slug.isEmpty()?resource.title:resource.slug);entry->setToolTip(0,resource.title+"\n"+resource.slug);entry->setToolTip(2,resource.description);entry->setSizeHint(0,QSize(0,48));if(!resource.iconUrl.isEmpty()&&i<30){const QString projectId=resource.id;QNetworkRequest iconRequest(QUrl(resource.iconUrl));iconRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::NoLessSafeRedirectPolicy);auto *iconReply=m_marketIcons->get(iconRequest);connect(iconReply,&QNetworkReply::finished,this,[this,iconReply,i,projectId]{const auto image=QPixmap::fromImage(QImage::fromData(iconReply->readAll()));if(image.isNull()==false&&i<m_marketResults->topLevelItemCount()&&i<m_downloadItems.size()&&m_downloadItems[i].id==projectId)m_marketResults->topLevelItem(i)->setIcon(0,QIcon(image.scaled(32,32,Qt::KeepAspectRatio,Qt::SmoothTransformation)));iconReply->deleteLater();});}m_marketplace.resolveMcmodName(resource.slug.isEmpty()?resource.title:resource.slug);}m_marketStatus->setText((items.isEmpty()?"没有找到资源。":QString("找到 %1 个资源，选择一项查看并下载。 ").arg(items.size()))+msg);m_marketProgress->hide();});
     connect(&m_marketplace,&Marketplace::translatedName,this,[this](const QString &key,const QString &name){if(name.isEmpty())return;for(int i=0;i<m_marketResults->topLevelItemCount();++i){auto *item=m_marketResults->topLevelItem(i);if(item->data(0,Qt::UserRole+1).toString().compare(key,Qt::CaseInsensitive)==0)item->setText(0,name+"  ·  "+m_downloadItems.value(item->data(0,Qt::UserRole).toInt()).title);}for(auto &mod:m_mods)if(mod.id.compare(key,Qt::CaseInsensitive)==0){m_localTranslatedNames.insert(mod.id.toLower(),name);renderMods();break;}});
     connect(&m_marketplace,&Marketplace::filesReady,this,[this](const MarketplaceItem &item,const QVector<MarketplaceFile> &files,const QString &error){m_marketProgress->hide();auto reset=qScopeGuard([this]{setMarketplaceBusy(false);});if(!error.isEmpty()){m_marketStatus->setText(error);return;}if(files.isEmpty()){m_marketStatus->setText("没有可下载的兼容文件。");return;}QDialog dialog(this);dialog.setObjectName("marketplaceFilesDialog");dialog.setWindowTitle(m_marketJobServer.isEmpty()?QStringLiteral("选择资源版本 · 下载目录"):QStringLiteral("选择资源版本 · %1").arg(profile(m_marketJobServer).name));dialog.resize(720,420);auto *layout=new QVBoxLayout(&dialog);layout->addWidget(label(item.title+" · "+QString::number(files.size())+" 个兼容文件","section"));auto *table=new QTreeWidget;table->setObjectName("marketplaceFiles");table->setColumnCount(4);table->setHeaderLabels({"版本","文件名","最近上传","下载量"});table->setRootIsDecorated(false);table->setSelectionMode(QAbstractItemView::SingleSelection);table->header()->setSectionResizeMode(1,QHeaderView::Stretch);for(int i=0;i<files.size();++i){const auto &file=files[i];const auto date=QDateTime::fromString(file.modified,Qt::ISODate).toLocalTime();auto *row=new QTreeWidgetItem(table,{file.version,file.name,date.isValid()?date.toString("yyyy-MM-dd HH:mm"):file.modified,QLocale().toString(file.downloads)});row->setData(0,Qt::UserRole,i);row->setToolTip(1,file.name);}layout->addWidget(table,1);auto *actions=new QHBoxLayout;actions->addStretch();auto *cancel=button("取消",Ui::Symbol::Close);auto *choose=button("下载所选版本",Ui::Symbol::Download,true);choose->setObjectName("chooseMarketplaceFile");actions->addWidget(cancel);actions->addWidget(choose);layout->addLayout(actions);connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);connect(choose,&QPushButton::clicked,&dialog,&QDialog::accept);connect(table,&QTreeWidget::itemDoubleClicked,&dialog,&QDialog::accept);if(!files.isEmpty())table->setCurrentItem(table->topLevelItem(0));if(dialog.exec()!=QDialog::Accepted)return;const auto *selected=table->currentItem();if(!selected)return;const int index=selected->data(0,Qt::UserRole).toInt();if(index>=0&&index<files.size())if(installMarketplaceFile(files[index]))reset.dismiss();});
     connect(&m_marketplace,&Marketplace::downloadProgress,this,[this](qint64 got,qint64 total){if(total>0){m_marketProgress->setRange(0,100);m_marketProgress->setValue(int(got*100/total));}else m_marketProgress->setRange(0,0);});connect(&m_marketplace,&Marketplace::downloadFinished,this,[this](const QString &path,const QString &error){setMarketplaceBusy(false);m_marketProgress->hide();if(!error.isEmpty()){m_marketStatus->setText(error);return;}m_marketStatus->setText("下载完成："+path);if(!m_marketJobServer.isEmpty()){QMessageBox::information(this,"安装完成",QString("资源已保存到服务器的 %1 目录：\n%2").arg(m_marketJobType=="plugin"?"plugins":"mods",path));}});
@@ -992,7 +1097,7 @@ bool MainWindow::installMarketplaceFile(const MarketplaceFile &file){
     const auto subdir=m_marketJobType=="plugin"?QStringLiteral("plugins"):QStringLiteral("mods");
     if(!m_marketJobServer.isEmpty()){
         const auto p=profile(m_marketJobServer);
-        if(!p.installed||m_manager.isRunning(p.id)||p.gameVersion!=m_marketJobVersion){
+        if(!p.installed||m_manager.isRunning(p.id)||p.gameVersion!=m_marketJobVersion||marketplacePlatform(p,m_marketJobType=="plugin").isEmpty()){
             m_marketStatus->setText("目标服务器已变更、未安装或正在运行，请重新选择版本。");return false;
         }
         destination=QDir(p.directory).filePath(subdir);
@@ -1015,6 +1120,8 @@ bool MainWindow::installMarketplaceFile(const MarketplaceFile &file){
 }
 
 void MainWindow::setDownloadType(const QString &type){
+    if(m_downloadType==type)return;
+    if(m_marketLoader->isEnabled())m_manualMarketPlatform[m_downloadType]=m_marketLoader->currentData().toString();
     m_downloadType=type;
     const bool plugin=type=="plugin";
     if(auto *title=findChild<QLabel *>("marketSearchTitle"))title->setText(plugin?"搜索插件":"搜索 Mod");
@@ -1024,27 +1131,111 @@ void MainWindow::setDownloadType(const QString &type){
         const QList<QPair<QString,QString>> plugins{{"管理工具","admin-tools"},{"经济","economy"},{"游戏机制","game-mechanics"},{"小游戏","minigame"},{"保护","protection"}};
         for(const auto &c:(plugin?plugins:mods))m_marketCategory->addItem(c.first,c.second);
     }
-    if(m_marketLoader)m_marketLoader->setVisible(!plugin);
-    if(auto *caption=findChild<QLabel *>("marketLoaderCaption"))caption->setVisible(!plugin);
+    updateMarketplacePlatforms();
+    refreshMarketplaceServers();
     if(m_marketResults)m_marketResults->clear();
     m_downloadItems.clear();
     if(m_marketQuery)m_marketQuery->setPlaceholderText(plugin?"搜索插件名称或关键词":"搜索 MOD 名称或关键词");
+}
+void MainWindow::updateMarketplacePlatforms(){
+    const bool plugin=m_downloadType=="plugin";
+    const QSignalBlocker block(m_marketLoader);
+    m_marketLoader->clear();m_marketLoader->addItem(plugin?"全部插件平台":"全部加载器",QString());
+    const QStringList choices=plugin?QStringList{"Paper","Spigot","Bukkit"}:QStringList{"Fabric","Forge","NeoForge","Quilt"};
+    for(const auto &choice:choices)m_marketLoader->addItem(choice,choice.toLower());
+    m_marketLoader->setCurrentIndex(qMax(0,m_marketLoader->findData(m_manualMarketPlatform.value(m_downloadType))));
+    if(auto *caption=findChild<QLabel *>("marketLoaderCaption"))caption->setText(plugin?"插件平台":"加载器");
+}
+void MainWindow::refreshMarketplaceServers(){
+    if(!m_marketServer)return;
+    const QSignalBlocker block(m_marketServer);
+    const auto old=m_marketServer->currentData().toString();
+    const bool plugin=m_downloadType=="plugin";
+    auto *model=qobject_cast<QStandardItemModel *>(m_marketServer->model());
+    m_marketServer->clear();m_marketServer->addItem("不选择服务器",QString());
+    int selected=0;
+    for(const auto &p:m_manager.profiles()){
+        const bool compatible=!marketplacePlatform(p,plugin).isEmpty();
+        QString reason;
+        if(!compatible)reason=plugin?"不支持插件":"不支持 MOD";
+        else if(!p.installed)reason="尚未安装";
+        const int row=m_marketServer->count();
+        m_marketServer->addItem(p.name+" · "+p.gameVersion+(reason.isEmpty()?QString():"（"+reason+"）"),p.id);
+        if(!reason.isEmpty()&&model){model->item(row)->setEnabled(false);model->item(row)->setToolTip(reason);}
+        if(reason.isEmpty()&&p.id==old)selected=row;
+    }
+    m_marketServer->setCurrentIndex(selected);
     updateDownloadTarget();
 }
 void MainWindow::updateDownloadTarget(){
     if(!m_marketVersion||!m_marketServer)return;
     const auto p=profile(m_marketServer->currentData().toString());
-    if(!p.id.isEmpty()){
-        if(m_marketVersion->isEnabled()){m_manualMarketVersion=m_marketVersion->currentText();m_manualMarketLoader=m_marketLoader->currentIndex();}
-        m_marketVersion->setCurrentText(p.gameVersion);m_marketVersion->setEnabled(false);
-        m_marketLoader->setCurrentText(p.core=="fabric"?"Fabric":p.core=="forge"?"Forge":p.core=="neoforge"?"NeoForge":"全部加载器");m_marketLoader->setEnabled(false);
-    }else{
-        if(!m_marketVersion->isEnabled()){m_marketVersion->setCurrentText(m_manualMarketVersion);m_marketLoader->setCurrentIndex(m_manualMarketLoader);}
-        m_marketVersion->setEnabled(true);m_marketLoader->setEnabled(m_downloadType=="mod");
+    const bool locked=!p.id.isEmpty();
+    const bool wasLocked=!m_marketVersion->isEnabled();
+    const bool plugin=m_downloadType=="plugin";
+    if(locked){
+        if(!wasLocked){
+            m_manualMarketVersion=m_marketVersion->currentText();
+            m_manualMarketPlatform[m_downloadType]=m_marketLoader->currentData().toString();
+        }
+        const QString text=p.gameVersion+"（此服务器的版本已锁定）";
+        m_marketVersion->setEditText(text);
+        m_marketVersion->setToolTip(text);
+        m_marketVersion->setMinimumWidth(m_marketVersion->fontMetrics().horizontalAdvance(text)+44);
+        const QString platform=marketplacePlatform(p,plugin);
+        const int index=m_marketLoader->findData(platform);
+        if(index>=0)m_marketLoader->setCurrentIndex(index);
+        m_marketLoader->setToolTip(plugin?"此服务器的插件平台已锁定":"此服务器的加载器已锁定");
+    }else if(wasLocked){
+        m_marketVersion->setEditText(m_manualMarketVersion);
+        m_marketVersion->setToolTip("可从列表选择或输入 Minecraft 版本");
+        m_marketVersion->setMinimumWidth(0);
+        m_marketLoader->setCurrentIndex(qMax(0,m_marketLoader->findData(m_manualMarketPlatform.value(m_downloadType))));
+        m_marketLoader->setToolTip({});
     }
+    m_marketVersion->setEnabled(!locked);
+    m_marketLoader->setEnabled(!locked);
 }
-void MainWindow::searchMarketplace(){if(m_marketBusy)return;if(m_offline){m_marketStatus->setText("离线模式下不能搜索在线资源。");return;}const QString serverId=m_marketServer->currentData().toString();if(!serverId.isEmpty()){const auto p=profile(serverId);m_marketVersion->setCurrentText(p.gameVersion);}QStringList loaders;if(m_downloadType=="mod"){const QString loader=m_marketLoader->currentText();if(loader!="全部加载器")loaders<<loader.toLower();else if(!serverId.isEmpty()){const auto p=profile(serverId);if(p.core=="fabric"||p.core=="forge"||p.core=="neoforge")loaders<<p.core;}}const QString game=m_marketVersion->currentText()=="全部版本"?QString():m_marketVersion->currentText().trimmed();m_marketStatus->setText("正在查询资源目录…");m_marketProgress->setRange(0,0);m_marketProgress->show();m_marketPrev->setEnabled(m_marketPage>0);m_marketNext->setEnabled(false);m_marketplace.search(m_marketSource->currentText(),m_downloadType,m_marketQuery->text().trimmed(),game,m_marketCategory->currentData().toString(),loaders,m_curseForgeKey->text().trimmed(),m_marketSort->currentData().toString(),m_marketPage*50);}
-void MainWindow::downloadMarketplaceItem(){if(m_offline||m_marketBusy)return;auto *row=m_marketResults?m_marketResults->currentItem():nullptr;if(!row)return;const int index=row->data(0,Qt::UserRole).toInt();if(index<0||index>=m_downloadItems.size())return;const auto item=m_downloadItems[index];const QString serverId=m_marketServer->currentData().toString();if(!serverId.isEmpty()&&m_manager.isRunning(serverId)){m_marketStatus->setText("请先停止目标服务器，再安装资源。");return;}if(!serverId.isEmpty()){const auto p=profile(serverId);const bool supported=m_downloadType=="plugin"?(p.pluginApi.contains("bukkit",Qt::CaseInsensitive)||p.pluginApi.contains("spigot",Qt::CaseInsensitive)||p.pluginApi.contains("paper",Qt::CaseInsensitive)):(p.core=="fabric"||p.core=="forge"||p.core=="neoforge"||p.modLoader.contains("fabric",Qt::CaseInsensitive)||p.modLoader.contains("forge",Qt::CaseInsensitive));if(!supported&&!confirmCompatibility(item.title,m_downloadType=="plugin"?"当前服务端未检测到 Bukkit / Spigot / Paper 插件接口。":"当前服务端未检测到 Fabric / Forge / NeoForge 模组加载器。",m_downloadType=="plugin"))return;}QStringList loaders;if(m_downloadType=="mod"){const QString loader=m_marketLoader->currentText();if(loader!="全部加载器")loaders<<loader.toLower();else if(!serverId.isEmpty()){const auto p=profile(serverId);if(p.core=="fabric"||p.core=="forge"||p.core=="neoforge")loaders<<p.core;}}m_marketJobServer=serverId;m_marketJobVersion=m_marketVersion->currentText();m_marketJobType=m_downloadType;setMarketplaceBusy(true);m_marketStatus->setText("正在查询与当前版本兼容的文件…");m_marketProgress->setRange(0,0);m_marketProgress->show();m_marketplace.prepareDownload(item,m_marketVersion->currentText()=="全部版本"?QString():m_marketVersion->currentText(),loaders,m_curseForgeKey->text().trimmed());}
+QString MainWindow::marketplaceGameVersion() const{
+    const auto p=profile(m_marketServer->currentData().toString());
+    if(!p.id.isEmpty())return p.gameVersion;
+    const QString selected=m_marketVersion->currentText().trimmed();
+    return selected=="全部版本"?QString():selected;
+}
+QStringList MainWindow::marketplaceLoaders() const{
+    const auto p=profile(m_marketServer->currentData().toString());
+    const QString loader=p.id.isEmpty()?m_marketLoader->currentData().toString():marketplacePlatform(p,m_downloadType=="plugin");
+    return loader.isEmpty()?QStringList():QStringList{loader};
+}
+void MainWindow::searchMarketplace(){
+    if(m_marketBusy)return;
+    if(m_offline){m_marketStatus->setText("离线模式下不能搜索在线资源。");return;}
+    m_marketStatus->setText("正在查询资源目录…");
+    m_marketProgress->setRange(0,0);m_marketProgress->show();
+    m_marketPrev->setEnabled(m_marketPage>0);m_marketNext->setEnabled(false);
+    m_marketResults->clear();m_downloadItems.clear();m_marketDownload->setEnabled(false);
+    m_marketplace.search(m_marketSource->currentText(),m_downloadType,m_marketQuery->text().trimmed(),marketplaceGameVersion(),
+                         m_marketCategory->currentData().toString(),marketplaceLoaders(),m_curseForgeKey->text().trimmed(),
+                         m_marketSort->currentData().toString(),m_marketPage*50);
+}
+void MainWindow::downloadMarketplaceItem(){
+    if(m_offline||m_marketBusy)return;
+    auto *row=m_marketResults?m_marketResults->currentItem():nullptr;if(!row)return;
+    const int index=row->data(0,Qt::UserRole).toInt();if(index<0||index>=m_downloadItems.size())return;
+    const auto item=m_downloadItems[index];
+    const QString serverId=m_marketServer->currentData().toString();
+    const auto p=profile(serverId);
+    if(!serverId.isEmpty()&&(!p.installed||marketplacePlatform(p,m_downloadType=="plugin").isEmpty())){
+        m_marketStatus->setText("目标服务器不支持当前资源类型，或尚未安装。");return;
+    }
+    if(!serverId.isEmpty()&&m_manager.isRunning(serverId)){
+        m_marketStatus->setText("请先停止目标服务器，再安装资源。");return;
+    }
+    m_marketJobServer=serverId;m_marketJobVersion=marketplaceGameVersion();m_marketJobType=m_downloadType;
+    setMarketplaceBusy(true);m_marketStatus->setText("正在查询与当前版本兼容的文件…");
+    m_marketProgress->setRange(0,0);m_marketProgress->show();
+    m_marketplace.prepareDownload(item,m_marketJobVersion,marketplaceLoaders(),m_curseForgeKey->text().trimmed());
+}
 
 QWidget *MainWindow::consolePage(){
     auto *page=new QWidget;auto *layout=pageLayout(page);heading(layout,"服务端控制台","真实状态查询、在线玩家与实时服务端日志。");
@@ -1058,10 +1249,10 @@ QWidget *MainWindow::consolePage(){
     auto *logHeader=new QHBoxLayout;logHeader->addWidget(label("服务器日志","section"));logHeader->addStretch();
     m_frpcLogToggle=button("展开 FRPC 日志",Ui::Symbol::Arrow);m_frpcLogToggle->setObjectName("toggleFrpcLog");logHeader->addWidget(m_frpcLogToggle);logLayout->addLayout(logHeader);
     auto *columns=new QHBoxLayout;columns->setSpacing(0);logLayout->addLayout(columns,1);middle->addWidget(logs,1);
-    m_console=new QPlainTextEdit;m_console->setReadOnly(true);m_console->setMaximumBlockCount(3000);m_console->setObjectName("consoleOutput");m_console->setPlaceholderText("启动服务端后显示实时日志。");columns->addWidget(m_console,1);
+    m_console=new Ui::MultilineEdit;m_console->setReadOnly(true);m_console->setMaximumBlockCount(3000);m_console->setObjectName("consoleOutput");m_console->setPlaceholderText("启动服务端后显示实时日志。");columns->addWidget(m_console,1);
     m_frpcLogPanel=new QWidget;m_frpcLogPanel->setObjectName("frpcLogPanel");m_frpcLogPanel->setFixedWidth(0);m_frpcLogPanel->hide();
     auto *frpcLayout=new QVBoxLayout(m_frpcLogPanel);frpcLayout->setContentsMargins(12,0,0,0);
-    m_frpcConsole=new QPlainTextEdit;m_frpcConsole->setReadOnly(true);m_frpcConsole->setMaximumBlockCount(3000);m_frpcConsole->setObjectName("frpcConsoleOutput");m_frpcConsole->setAccessibleName("FRPC 日志");m_frpcConsole->setPlaceholderText("启动隧道后显示 FRPC 输出。");frpcLayout->addWidget(m_frpcConsole);columns->addWidget(m_frpcLogPanel);
+    m_frpcConsole=new Ui::MultilineEdit;m_frpcConsole->setReadOnly(true);m_frpcConsole->setMaximumBlockCount(3000);m_frpcConsole->setObjectName("frpcConsoleOutput");m_frpcConsole->setAccessibleName("FRPC 日志");m_frpcConsole->setPlaceholderText("启动隧道后显示 FRPC 输出。");frpcLayout->addWidget(m_frpcConsole);columns->addWidget(m_frpcLogPanel);
     auto *playersCard=Ui::card();playersCard->setFixedWidth(208);auto *pl=cardLayout(playersCard);pl->addWidget(label("在线玩家","section"));m_onlinePlayers=new QListWidget;m_onlinePlayers->setObjectName("onlinePlayers");m_onlinePlayers->setStyleSheet("QListWidget {background:transparent;border:none;}");m_onlinePlayers->setSelectionMode(QAbstractItemView::NoSelection);pl->addWidget(m_onlinePlayers,1);m_playerSource=label("尚未从服务器获取名单",nullptr,true);m_playerSource->setObjectName("playerListSource");pl->addWidget(m_playerSource);middle->addWidget(playersCard);layout->addLayout(middle,1);
     m_frpcLogAnimation=new QVariantAnimation(logs);m_frpcLogAnimation->setDuration(280);m_frpcLogAnimation->setEasingCurve(QEasingCurve::InOutCubic);
     connect(m_frpcLogAnimation,&QVariantAnimation::valueChanged,this,[this,logs](const QVariant &value){
@@ -1190,14 +1381,20 @@ QWidget *MainWindow::settingsPage(){
     m_frpProvider=new QComboBox;m_frpProvider->setObjectName("frpProvider");populateFrpProviders(m_frpProvider);
     auto *frpRow=new QHBoxLayout;frpRow->addWidget(m_frpProvider,1);auto *frpSite=button("访问官网",Ui::Symbol::Arrow,true);frpSite->setObjectName("visitFrpProvider");frpRow->addWidget(frpSite);frpLayout->addLayout(frpRow);m_frpStatus=label("选择服务商时自动检查本应用会话；未连接时提示登录。",nullptr,true);m_frpStatus->setObjectName("frpProviderStatus");frpLayout->addWidget(m_frpStatus);layout->addWidget(frp);
     m_frpConnect=button("连接账户",Ui::Symbol::Arrow);m_frpConnect->setObjectName("connectFrpAccount");m_frpDisconnect=button("退出登录",Ui::Symbol::Close);frpRow->insertWidget(1,m_frpConnect);frpRow->insertWidget(2,m_frpDisconnect);connect(m_frpConnect,&QPushButton::clicked,this,&MainWindow::connectFrpAccount);connect(m_frpDisconnect,&QPushButton::clicked,this,[this]{const auto provider=m_frpProvider->currentText();m_frpAuth.remove(provider);m_frpAccount.remove(provider);++m_frpSessions[provider];checkFrpProvider();});connect(m_frpProvider,&QComboBox::currentTextChanged,this,&MainWindow::checkFrpProvider);connect(frpSite,&QPushButton::clicked,this,[this]{openFrpPortal(false);});checkFrpProvider();
-    auto *coreSources=Ui::card();auto *cs=cardLayout(coreSources);cs->addWidget(label("服务端核心下载源","section"));cs->addWidget(label("适用于原版、Fabric、Forge、NeoForge 与 Paper 系核心安装包。每行填写一个 HTTPS 镜像模板并包含 {url}；模板会收到完整下载 URL。助手按速度排序尝试，失败或摘要校验不符时回退官方源。",nullptr,true));auto *coreSourceRow=new QHBoxLayout;auto *corePreference=new QComboBox;corePreference->setObjectName("coreSourcePreference");corePreference->addItems({"优先选择最快的下载源","优先选择官方源","优先自定义镜像源"});coreSourceRow->addWidget(label("来源策略"));coreSourceRow->addWidget(corePreference,1);cs->addLayout(coreSourceRow);auto *presetRow=new QHBoxLayout;auto *coreMirrorPreset=new QComboBox;coreMirrorPreset->setObjectName("coreMirrorPreset");coreMirrorPreset->addItem("预设：常用 GitHub 镜像组合", "common");coreMirrorPreset->addItem("预设：仅使用官方源", "official");auto *applyCorePreset=button("应用预设",Ui::Symbol::Check);applyCorePreset->setObjectName("applyCoreMirrorPreset");presetRow->addWidget(coreMirrorPreset,1);presetRow->addWidget(applyCorePreset);cs->addLayout(presetRow);auto *coreMirrorList=new QPlainTextEdit;coreMirrorList->setObjectName("coreMirrorList");coreMirrorList->setMaximumHeight(84);coreMirrorList->setPlaceholderText("每行填写一个 HTTPS 镜像模板，并使用 {url} 占位符。");QSettings coreSettings;corePreference->setCurrentIndex(coreSettings.value("core/sourcePreference",0).toInt());const QStringList defaultMirrors={"https://gh-proxy.com/{url}","https://ghproxy.net/{url}","https://ghfast.top/{url}"};coreMirrorList->setPlainText(coreSettings.value("core/mirrors",defaultMirrors).toStringList().join("\n"));connect(applyCorePreset,&QPushButton::clicked,this,[coreMirrorPreset,coreMirrorList]{coreMirrorList->setPlainText(coreMirrorPreset->currentData().toString()=="official"?QString():QStringList{"https://gh-proxy.com/{url}","https://ghproxy.net/{url}","https://ghfast.top/{url}"}.join("\n"));});cs->addWidget(coreMirrorList);cs->addWidget(label("核心上游源示例：Mojang piston-data · Fabric meta.fabricmc.net · Forge maven.minecraftforge.net · NeoForge maven.neoforged.net · Paper api.papermc.io。GitHub 代理模板只适用于 GitHub 托管的安装包；其他上游源继续使用官方地址。",nullptr,true));auto *saveCoreSources=button("保存核心下载源",Ui::Symbol::Check,true);saveCoreSources->setObjectName("saveCoreSources");cs->addWidget(saveCoreSources);connect(saveCoreSources,&QPushButton::clicked,this,[this,corePreference,coreMirrorList]{QStringList values;for(const auto &line:coreMirrorList->toPlainText().split('\n')){const auto value=line.trimmed();if(value.isEmpty())continue;const QUrl u(value);if(u.scheme()!="https"||u.host().isEmpty()||!value.contains("{url}")){message("每个镜像必须是 HTTPS 地址并包含 {url} 占位符。",true);return;}values<<value;}QSettings s;s.setValue("core/sourcePreference",corePreference->currentIndex());s.setValue("core/mirrors",values);message("核心下载源设置已保存；下载失败或摘要校验不通过时会回退官方源。");});layout->addWidget(coreSources);    auto *updates=Ui::card();auto *u=cardLayout(updates);u->addWidget(label("自动更新","section"));u->addWidget(label("检查 GitHub Releases，下载后先校验 SHA-256，再安全替换程序文件。服务器与偏好设置保存在独立数据目录。",nullptr,true));
+    auto *coreSources=Ui::card();auto *cs=cardLayout(coreSources);
+    cs->addWidget(label("服务端核心下载源","section"));
+    cs->addWidget(label("每行一个 HTTPS 镜像地址。镜像仅用于 GitHub 托管且有官方摘要的核心；其他核心使用各自的官方源。",nullptr,true));
+    addDownloadSources(cs,"core","core");
+    layout->addWidget(coreSources);
+
+    auto *updates=Ui::card();auto *u=cardLayout(updates);
+    u->addWidget(label("自动更新","section"));
+    u->addWidget(label("每行一个 HTTPS 镜像地址。更新包通过 SHA-256 校验后才会替换程序，保留服务器与偏好设置。",nullptr,true));
     QSettings updateSettings; m_autoUpdates=new QCheckBox("启动时自动检查更新");m_autoUpdates->setObjectName("autoUpdateToggle");m_autoUpdates->setChecked(updateSettings.value("updates/autoCheck",true).toBool());m_devUpdates=new QCheckBox("检查 dev 预发布版本");m_devUpdates->setObjectName("devUpdateToggle");m_devUpdates->setChecked(updateSettings.value("updates/devEnabled",false).toBool());u->addWidget(m_autoUpdates);u->addWidget(m_devUpdates);u->addWidget(label("dev 通道默认关闭；开启后将以最新 dev 版本作为更新目标。","notice"));
-    auto *sourceRow=new QHBoxLayout;sourceRow->addWidget(label("下载源优先级","section"));m_updateSource=new QComboBox;m_updateSource->setObjectName("updateSourcePreference");m_updateSource->addItem("优先选择最快的下载源");m_updateSource->addItem("官方源");sourceRow->addWidget(m_updateSource,1);u->addLayout(sourceRow);
-    m_mirrorList=new QPlainTextEdit;m_mirrorList->setObjectName("updateMirrorList");m_mirrorList->setMaximumHeight(92);m_mirrorList->setPlaceholderText("每行一个 GitHub 代理前缀，例如 https://ghproxy.net");m_mirrorList->setPlainText(updateSettings.value("updates/mirrors",QStringList{"https://ghproxy.net","https://gh-proxy.com","https://ghfast.top"}).toStringList().join("\n"));u->addWidget(label("镜像源列表（每行一个，可增删）",nullptr,true));u->addWidget(m_mirrorList);
+    m_updateSource=addDownloadSources(u,"updates","update",&m_mirrorList);
+    connect(m_autoUpdates,&QCheckBox::toggled,this,[](bool active){QSettings().setValue("updates/autoCheck",active);});
+    connect(m_devUpdates,&QCheckBox::toggled,this,[](bool active){QSettings().setValue("updates/devEnabled",active);});
     m_updateStatus=label("尚未检查更新",nullptr,true);m_updateStatus->setObjectName("updateStatus");u->addWidget(m_updateStatus);auto *updateButtons=new QHBoxLayout;auto *checkUpdate=button("立即检查",Ui::Symbol::Refresh);m_downloadUpdate=button("下载并安装更新",Ui::Symbol::Arrow,true);m_downloadUpdate->setEnabled(false);updateButtons->addWidget(checkUpdate);updateButtons->addWidget(m_downloadUpdate);updateButtons->addStretch();u->addLayout(updateButtons);layout->addWidget(updates);
-    const QString storedPreference=updateSettings.value("updates/sourcePreference","优先选择最快的下载源").toString();if(m_updateSource->findText(storedPreference)<0&&storedPreference.startsWith("镜像："))m_updateSource->addItem(storedPreference);m_updateSource->setCurrentText(storedPreference);
-    auto saveUpdateSettings=[this]{QSettings s;s.setValue("updates/autoCheck",m_autoUpdates->isChecked());s.setValue("updates/devEnabled",m_devUpdates->isChecked());s.setValue("updates/sourcePreference",m_updateSource->currentText());QStringList list;for(const auto &line:m_mirrorList->toPlainText().split('\n'))if(!line.trimmed().isEmpty())list<<line.trimmed().remove(QRegularExpression("/$"));s.setValue("updates/mirrors",list);};
-    connect(m_autoUpdates,&QCheckBox::toggled,this,[saveUpdateSettings](bool){saveUpdateSettings();});connect(m_devUpdates,&QCheckBox::toggled,this,[saveUpdateSettings](bool){saveUpdateSettings();});connect(m_updateSource,&QComboBox::currentTextChanged,this,[saveUpdateSettings](const QString &){saveUpdateSettings();});connect(m_mirrorList,&QPlainTextEdit::textChanged,this,[this,saveUpdateSettings]{const QString selected=m_updateSource->currentText();QStringList hosts;for(const auto &line:m_mirrorList->toPlainText().split('\n'))if(!line.trimmed().isEmpty())hosts<<line.trimmed().remove(QRegularExpression("/$"));m_updateSource->blockSignals(true);while(m_updateSource->count()>2)m_updateSource->removeItem(2);for(const auto &host:hosts)m_updateSource->addItem("镜像："+host);m_updateSource->setCurrentText(selected);m_updateSource->blockSignals(false);saveUpdateSettings();});
     if(!m_updater->canApplyUpdate())m_downloadUpdate->setText("查看安装包");
     connect(checkUpdate,&QPushButton::clicked,this,[this]{if(!m_updateApplying)m_updater->checkForUpdates(true,m_devUpdates->isChecked());});connect(m_downloadUpdate,&QPushButton::clicked,this,[this]{startUpdateDownload();});
     auto *storage=Ui::card();auto *s=cardLayout(storage);s->addWidget(label("本地数据与隐私","section"));auto *path=label(m_manager.dataDirectory(),nullptr,true);path->setTextInteractionFlags(Qt::TextSelectableByMouse);s->addWidget(path);s->addWidget(label("配置仅保存在本机；不内置账号、令牌或密码，不采集使用统计。查询版本和下载核心会连接相应的上游服务。",nullptr,true));auto *open=button("打开数据目录",Ui::Symbol::Folder);s->addWidget(open,0,Qt::AlignLeft);connect(open,&QPushButton::clicked,this,[this]{openDirectory(m_manager.dataDirectory());});layout->addWidget(storage);layout->addStretch();return scrollPage(page);
@@ -1240,34 +1437,105 @@ void MainWindow::updateProfiles(){
     const auto consoleId=m_consoleTarget->currentData().toString(),modId=m_modTarget->currentData().toString();
     m_consoleTarget->clear();m_modTarget->clear();if(m_editId.isEmpty())m_name->setText(QString("服务器%1").arg(m_manager.profiles().size()+1));for(const auto &p:m_manager.profiles()){m_consoleTarget->addItem(p.name+" · "+coreName(p.core),p.id);if(p.installed)m_modTarget->addItem(p.name+" · "+coreName(p.core),p.id);}
     int ix=m_consoleTarget->findData(consoleId);if(ix>=0)m_consoleTarget->setCurrentIndex(ix);ix=m_modTarget->findData(modId);if(ix>=0)m_modTarget->setCurrentIndex(ix);
-    if(m_marketServer){
-        const QSignalBlocker block(m_marketServer);const auto old=m_marketServer->currentData().toString();
-        m_marketServer->clear();m_marketServer->addItem("不选择服务器",QString());
-        for(const auto &p:m_manager.profiles())if(p.installed)m_marketServer->addItem(p.name+" · "+p.gameVersion,p.id);
-        m_marketServer->setCurrentIndex(qMax(0,m_marketServer->findData(old)));updateDownloadTarget();
-    }
+    refreshMarketplaceServers();
     rebuildServers();
 }
 ServerProfile MainWindow::profile(const QString &id)const{for(const auto &p:m_manager.profiles())if(p.id==id)return p;return {};}
 QString MainWindow::selectedConsoleId()const{return m_consoleTarget->currentData().toString();}
+bool MainWindow::isServerDetailPage(int page) const {
+    return !m_selectedServerId.isEmpty() && (page==7||page==8||page==2||page==3||
+        (page==1&&m_editId==m_selectedServerId));
+}
+
+void MainWindow::positionToast() {
+    if(!m_toast||!m_toast->isVisible())return;
+    m_toast->adjustSize();
+    m_toast->move((m_surface->width()-m_toast->width())/2,m_titlebar->height()+14);
+    m_toast->raise();
+}
+
+void MainWindow::navigateBack() {
+    const int page=m_pages->currentIndex();
+    if(page==0){
+        m_toast->setText("您已在首页");
+        m_toast->show();
+        positionToast();
+        m_toastTimer->start(1750);
+        return;
+    }
+    const bool detail=isServerDetailPage(page);
+    if(page==1&&!m_editId.isEmpty())resetEditor();
+    showPage(detail||page==1?6:0);
+}
+
+void MainWindow::stopComponentTransition() {
+    if(m_componentAnimation)m_componentAnimation->stop();
+    for(const auto &widget:m_animatedWidgets){
+        if(widget&&dynamic_cast<ComponentMotion *>(widget->graphicsEffect()))widget->setGraphicsEffect(nullptr);
+    }
+    m_animatedWidgets.clear();
+}
+
+void MainWindow::animateComponents() {
+    stopComponentTransition();
+    if(!isVisible()||isMinimized()||!m_pages->currentWidget())return;
+    if(!m_componentAnimation){
+        m_componentAnimation=new QVariantAnimation(this);
+        m_componentAnimation->setObjectName("componentTransition");
+        m_componentAnimation->setStartValue(0);
+        m_componentAnimation->setEndValue(410);
+        m_componentAnimation->setDuration(410);
+        connect(m_componentAnimation,&QVariantAnimation::valueChanged,this,[this](const QVariant &value){
+            for(const auto &widget:m_animatedWidgets){
+                if(widget)if(auto *motion=dynamic_cast<ComponentMotion *>(widget->graphicsEffect()))motion->setTime(value.toInt());
+            }
+        });
+        connect(m_componentAnimation,&QVariantAnimation::finished,this,&MainWindow::stopComponentTransition);
+    }
+    QList<QWidget *> components;
+    collectComponents(m_navLayout,m_navContainer,components);
+    components<<m_pageCaption;
+    auto *page=m_pages->currentWidget();
+    if(auto *scroll=qobject_cast<QScrollArea *>(page)){
+        if(auto *body=scroll->widget())collectComponents(body->layout(),scroll->viewport(),components);
+    }else collectComponents(page->layout(),page,components);
+    for(int i=0;i<components.size();++i){
+        auto *widget=components[i];
+        widget->setGraphicsEffect(new ComponentMotion(qMin(i*13,90),widget));
+        m_animatedWidgets<<widget;
+    }
+    m_componentAnimation->start();
+}
 void MainWindow::showPage(int page){
+    const auto previousDownloadType=m_downloadType;
+    const auto previousDetailSection=m_detailSection;
+    const int previousPage=m_pages->currentIndex();
     if(page>=100){const int section=page;switch(section){case 110:page=9;setDownloadType("mod");break;case 111:page=9;setDownloadType("plugin");break;case 100:page=7;m_detailSection="properties";break;case 101:case 102:{const bool plugin=section==102;const auto p=profile(m_selectedServerId);const bool supported=plugin?(p.pluginApi.contains("bukkit",Qt::CaseInsensitive)||p.pluginApi.contains("spigot",Qt::CaseInsensitive)||p.pluginApi.contains("paper",Qt::CaseInsensitive)):(p.core=="fabric"||p.core=="forge"||p.core=="neoforge"||p.modLoader.contains("fabric",Qt::CaseInsensitive)||p.modLoader.contains("forge",Qt::CaseInsensitive));const QString name=plugin?"plugins":"mods";if(!supported&&!m_forcedDetailSections.contains(m_selectedServerId+":"+name)){const QString warning=plugin?"当前核心未检测到 Bukkit / Spigot / Paper 插件 API。":"当前核心未检测到 Fabric / Forge / NeoForge 模组加载器。";if(!confirmCompatibility(p.name,warning,plugin)){rebuildNavigation();return;}m_forcedDetailSections.insert(m_selectedServerId+":"+name);}m_detailSection=name;page=2;if(m_modTarget){const int ix=m_modTarget->findData(m_selectedServerId);if(ix>=0)m_modTarget->setCurrentIndex(ix);}if(m_modFilter)m_modFilter->setCurrentIndex(plugin?5:0);renderMods();break;}case 103:editServer(m_selectedServerId);return;case 104:page=3;if(m_consoleTarget){const int ix=m_consoleTarget->findData(m_selectedServerId);if(ix>=0)m_consoleTarget->setCurrentIndex(ix);}break;default:return;}}
     if(page<0||page>=m_pages->count())return;m_pages->setCurrentIndex(page);static const QStringList names={"工作台 / 首页","服务端 / 创建","工具 / 模组筛选","服务端 / 控制台","偏好 / 设置","信息 / 关于","服务器列表","服务器 / 属性","服务端 / 隧道","资源下载"};m_pageCaption->setText(names.value(page,"LetsPlayMC"));rebuildNavigation();if(page==3)refreshFrpcControls();
     if(page==7){const auto p=profile(m_selectedServerId);if(p.id.isEmpty())return;m_detailName->setText(p.name);m_detailCore->setText(coreName(p.core)+" · Minecraft "+p.gameVersion);m_detailStatus->setText(m_manager.isRunning(p.id)?"● 运行中":p.installed?"● 已停止":"● 安装未完成");const auto set=[&](const QString &key,const QString &value){if(auto *v=findChild<QLabel *>("property_"+key))v->setText(value);};set("服务器地址",QString("localhost:%1").arg(p.port));set("创建时间",QDateTime::fromString(p.createdAt,Qt::ISODate).toLocalTime().toString("yyyy-MM-dd HH:mm"));set("游戏版本",p.gameVersion);set("Java",p.javaPath);set("内存",QString("%1 MB").arg(p.memoryMb));set("端口",QString::number(p.port));set("最大人数",QString::number(p.maxPlayers));set("正版验证",p.onlineMode?"开启":"关闭");set("世界目录",p.directory);if(auto *status=findChild<QLabel *>("property_当前人数"))status->setText(QString("%1 / %2").arg(m_playerCounts.value(p.id,-1)<0?QString("—"):QString::number(m_playerCounts.value(p.id))).arg(p.maxPlayers));}
     if(page==8)loadTunnelPage();
+    if(page==9&&!m_offline&&(previousPage!=9||previousDownloadType!=m_downloadType)){m_marketPage=0;searchMarketplace();}
     if(page==6){filterServerList();m_pendingListQueries.clear();for(const auto &p:m_manager.profiles())if(p.installed)m_pendingListQueries<<p.id;probeNextServer();}
+    if(page!=previousPage||m_downloadType!=previousDownloadType||m_detailSection!=previousDetailSection){
+        m_toast->hide();
+        animateComponents();
+    }
 }
 void MainWindow::rebuildNavigation(){
     if(!m_navLayout||!m_nav)return;
-    while(auto *item=m_navLayout->takeAt(0)){if(auto *widget=item->widget()){if(auto *navButton=qobject_cast<QAbstractButton *>(widget))m_nav->removeButton(navButton);widget->deleteLater();}delete item;}
+    while(auto *item=m_navLayout->takeAt(0)){if(auto *widget=item->widget()){if(auto *navButton=qobject_cast<QAbstractButton *>(widget))m_nav->removeButton(navButton);widget->hide();widget->deleteLater();}delete item;}
     const int current=m_pages?m_pages->currentIndex():0;
-    const bool detail=!m_selectedServerId.isEmpty()&&(current==7||current==8||current==2||current==3||(current==1&&m_editId==m_selectedServerId));
-    auto add=[&](const QString &text,Ui::Symbol icon,int id,bool checked=false,bool muted=false){auto *b=button(m_sidebarCollapsed?QString():text,icon,false);b->setObjectName("nav");b->setProperty("compact",m_sidebarCollapsed);b->setProperty("muted",muted);b->setToolTip(text);b->setAccessibleName(text);b->setCheckable(true);b->setIconSize(QSize(19,19));m_nav->addButton(b,id);m_navLayout->addWidget(b);if(checked)b->setChecked(true);};
+    const bool detail=isServerDetailPage(current);
+    if(m_navigationBack){
+        m_navigationBack->setToolTip(detail||current==1?"返回服务器列表":current==0?"返回":"返回首页");
+        m_navigationBack->setAccessibleName(m_navigationBack->toolTip());
+    }
+    auto add=[&](const QString &text,Ui::Symbol icon,int id,bool checked=false,bool muted=false){auto *b=button(text,icon,false);b->setObjectName("nav");b->setProperty("muted",muted);b->setToolTip(text);b->setAccessibleName(text);b->setCheckable(true);b->setIconSize(QSize(19,19));m_nav->addButton(b,id);m_navLayout->addWidget(b);if(m_navContainer->isVisible())b->show();if(checked)b->setChecked(true);};
     if(detail){const auto p=profile(m_selectedServerId);auto *name=label(p.name,"eyebrow");name->setWordWrap(true);m_navLayout->addWidget(name);m_navLayout->addSpacing(14);
         const bool supportsMods=p.core=="fabric"||p.core=="forge"||p.core=="neoforge"||p.modLoader.contains("fabric",Qt::CaseInsensitive)||p.modLoader.contains("forge",Qt::CaseInsensitive);const bool supportsPlugins=p.pluginApi.contains("bukkit",Qt::CaseInsensitive)||p.pluginApi.contains("spigot",Qt::CaseInsensitive)||p.pluginApi.contains("paper",Qt::CaseInsensitive);
-        add("属性",Ui::Symbol::Info,100,current==7);add("MOD",Ui::Symbol::Mods,101,current==2&&m_detailSection=="mods",!supportsMods);add("插件",Ui::Symbol::Mods,102,current==2&&m_detailSection=="plugins",!supportsPlugins);add("隧道",Ui::Symbol::Arrow,105,current==8);add("设置",Ui::Symbol::Settings,103,current==1&&m_editId==m_selectedServerId);add("控制台",Ui::Symbol::Console,104,current==3);m_navLayout->addStretch();auto *back=button("  ‹  返回服务器列表",Ui::Symbol::Back);back->setObjectName("backToServers");connect(back,&QPushButton::clicked,this,[this]{showPage(6);});m_navLayout->addWidget(back);return;
+        add("属性",Ui::Symbol::Info,100,current==7);add("MOD",Ui::Symbol::Mods,101,current==2&&m_detailSection=="mods",!supportsMods);add("插件",Ui::Symbol::Mods,102,current==2&&m_detailSection=="plugins",!supportsPlugins);add("隧道",Ui::Symbol::Arrow,105,current==8);add("设置",Ui::Symbol::Settings,103,current==1&&m_editId==m_selectedServerId);add("控制台",Ui::Symbol::Console,104,current==3);m_navLayout->addStretch();return;
     }
-    if(current==9){m_navLayout->addWidget(label("资源下载","eyebrow"));m_navLayout->addSpacing(14);add("MOD",Ui::Symbol::Mods,110,m_downloadType=="mod");add("插件",Ui::Symbol::Mods,111,m_downloadType=="plugin");m_navLayout->addStretch();auto *back=button("  ‹  返回首页",Ui::Symbol::Back);back->setObjectName("backFromDownloads");connect(back,&QPushButton::clicked,this,[this]{showPage(0);});m_navLayout->addWidget(back);return;}
+    if(current==9){m_navLayout->addWidget(label("资源下载","eyebrow"));m_navLayout->addSpacing(14);add("MOD",Ui::Symbol::Mods,110,m_downloadType=="mod");add("插件",Ui::Symbol::Mods,111,m_downloadType=="plugin");m_navLayout->addStretch();return;}
     add("首页",Ui::Symbol::Home,0,current==0);add("服务器列表",Ui::Symbol::Mods,6,current==6||current==1||current==7||current==8);add("资源下载",Ui::Symbol::Download,9,current==9);add("设置",Ui::Symbol::Settings,4,current==4);add("关于",Ui::Symbol::Info,5,current==5);m_navLayout->addStretch();
 }
 
@@ -1281,24 +1549,24 @@ void MainWindow::probeNextServer(){if(m_pages->currentIndex()!=6||!m_serverQuery
 
 void MainWindow::setDarkTheme(bool dark){setThemeMode(dark?"dark":"light");}
 void MainWindow::setThemeMode(const QString &mode,bool persist){
+    const auto previousMode=m_themeModeValue;
     m_themeModeValue=(mode=="dark"||mode=="light")?mode:"system";
     const bool dark=m_themeModeValue=="dark"||(m_themeModeValue=="system"&&QApplication::palette().color(QPalette::Window).lightness()<128);
     if(m_accentColor){const int index=m_accentColor->findData(m_accentValue);if(index>=0&&m_accentColor->currentIndex()!=index){QSignalBlocker blocker(m_accentColor);m_accentColor->setCurrentIndex(index);}}
-    const bool animate=isVisible()&&m_surface&&m_surface->isVisible()&&m_dark!=dark;
-    // Stop and remove the previous snapshot before capturing. Otherwise a quick
-    // second switch can capture the first transition overlay and leave stale layers.
-    if(animate){
-        if(m_themeAnimation){m_themeAnimation->stop();delete m_themeAnimation;m_themeAnimation=nullptr;}
-        if(m_themeTransition){delete m_themeTransition;m_themeTransition=nullptr;}
-    }
-    QPixmap previous;if(animate)previous=m_surface->grab();
-    applyTheme(dark);
-    for(const auto &entry:{qMakePair(m_systemThemeButton,m_themeModeValue=="system"),qMakePair(m_lightButton,m_themeModeValue=="light"),qMakePair(m_darkButton,m_themeModeValue=="dark")})if(entry.first){entry.first->setProperty("primary",entry.second);entry.first->style()->unpolish(entry.first);entry.first->style()->polish(entry.first);}
+    const bool changed=m_appliedAccent!=m_accentValue||m_dark!=dark;
+    const bool modeChanged=previousMode!=m_themeModeValue;
+    if(changed||modeChanged)stopComponentTransition();
+    if(changed){applyTheme(dark);m_appliedAccent=m_accentValue;positionToast();}
+    const auto updateButton=[](QPushButton *button,bool selected){
+        if(!button)return;
+        button->setProperty("primary",selected);
+        button->style()->unpolish(button);button->style()->polish(button);
+    };
+    updateButton(m_systemThemeButton,m_themeModeValue=="system");
+    updateButton(m_lightButton,m_themeModeValue=="light");
+    updateButton(m_darkButton,m_themeModeValue=="dark");
     if(persist){QSettings settings;settings.setValue("ui/themeMode",m_themeModeValue);settings.setValue("ui/dark",dark);settings.setValue("ui/accent",m_accentValue);}
-    if(animate&&!previous.isNull()){
-        auto *overlay=new QLabel(m_surface);overlay->setObjectName("themeTransitionOverlay");overlay->setPixmap(previous);overlay->setScaledContents(true);overlay->setGeometry(m_surface->rect());overlay->setAttribute(Qt::WA_TransparentForMouseEvents);overlay->setStyleSheet("background:transparent;border:none;");auto *opacity=new QGraphicsOpacityEffect(overlay);opacity->setOpacity(1.0);overlay->setGraphicsEffect(opacity);overlay->show();overlay->raise();
-        auto *group=new QParallelAnimationGroup(this);auto *move=new QPropertyAnimation(overlay,"pos",group);move->setDuration(280);move->setEasingCurve(QEasingCurve::OutQuart);move->setStartValue(QPoint(0,0));move->setEndValue(QPoint(0,20));auto *fade=new QPropertyAnimation(opacity,"opacity",group);fade->setDuration(280);fade->setEasingCurve(QEasingCurve::OutCubic);fade->setStartValue(1.0);fade->setEndValue(0.0);m_themeTransition=overlay;m_themeAnimation=group;connect(group,&QParallelAnimationGroup::finished,this,[this,overlay,group]{if(m_themeTransition==overlay)m_themeTransition=nullptr;if(m_themeAnimation==group)m_themeAnimation=nullptr;overlay->deleteLater();group->deleteLater();});group->start();
-    }
+    if(changed||modeChanged)animateComponents();
 }
 void MainWindow::applyTheme(bool dark){m_dark=dark;if(m_surface){m_surface->dark=dark;m_surface->update();}setStyleSheet(Ui::styleSheet(dark,m_accentValue));const QString logStyle=QString("QPlainTextEdit {background:#142030;color:#c4d1e4;border:1px solid #2e3f57;border-radius:9px;padding:14px;font-size:12px;selection-background-color:%1;selection-color:#202124;}").arg(m_accentValue);if(m_console)m_console->setStyleSheet(logStyle);if(m_frpcConsole)m_frpcConsole->setStyleSheet(logStyle);if(auto *eula=findChild<QLabel *>("eulaLink")){const QString linkColor=dark?m_accentValue:QString("#333639");eula->setText(QString("<a href=\"https://aka.ms/MinecraftEULA\" style=\"color:%1\">阅读 Minecraft EULA ↗</a>").arg(linkColor));}if(m_hero)m_hero->setDark(dark);}
 void MainWindow::chooseJava(QComboBox *target){const auto path=QFileDialog::getOpenFileName(this,"选择 java 可执行文件",QFileInfo(target->currentData().toString()).absolutePath(),
@@ -1337,7 +1605,28 @@ bool MainWindow::eventFilter(QObject *obj,QEvent *event){
     }
     if(obj==m_consoleLogArea&&event->type()==QEvent::Resize&&m_frpcLogExpanded&&m_frpcLogAnimation->state()!=QAbstractAnimation::Running)
         m_frpcLogPanel->setFixedWidth(qRound(static_cast<QResizeEvent *>(event)->size().width()*0.42));
-    if(event->type()==QEvent::Wheel&&(qobject_cast<QComboBox *>(obj)||qobject_cast<QSpinBox *>(obj)))return true;
+    if(obj==m_surface&&event->type()==QEvent::Resize)positionToast();
+    if(event->type()==QEvent::Wheel){
+        auto *field=qobject_cast<QWidget *>(obj);
+        if(field&&isAncestorOf(field)&&(qobject_cast<QLineEdit *>(field)||
+           qobject_cast<QComboBox *>(field)||qobject_cast<QAbstractSpinBox *>(field))){
+            auto *wheel=static_cast<QWheelEvent *>(event);
+            for(auto *parent=field->parentWidget();parent;parent=parent->parentWidget()){
+                auto *scroll=qobject_cast<QScrollArea *>(parent);
+                if(!scroll)continue;
+                auto *target=scroll->viewport();
+                const auto global=wheel->globalPosition();
+                QWheelEvent forwarded(target->mapFromGlobal(global),global,wheel->pixelDelta(),wheel->angleDelta(),
+                                      wheel->buttons(),wheel->modifiers(),wheel->phase(),wheel->inverted(),
+                                      wheel->source(),wheel->pointingDevice());
+                forwarded.setTimestamp(wheel->timestamp());
+                QApplication::sendEvent(target,&forwarded);
+                break;
+            }
+            wheel->accept();
+            return true;
+        }
+    }
     if(obj==m_titlebar){if(event->type()==QEvent::MouseButtonDblClick){isMaximized()?showNormal():showMaximized();return true;}if(event->type()==QEvent::MouseButtonPress){auto *mouse=static_cast<QMouseEvent*>(event);if(mouse->button()==Qt::LeftButton&&windowHandle()){windowHandle()->startSystemMove();return true;}}}
     return QMainWindow::eventFilter(obj,event);
 }

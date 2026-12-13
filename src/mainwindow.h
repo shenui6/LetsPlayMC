@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QMap>
 #include <QProcess>
+#include <QPointer>
 #include "javadiscovery.h"
 #include "serverquery.h"
 #include "updater.h"
@@ -38,6 +39,11 @@ private:
     void rebuildServers(); void updateProfiles(); void updateCore();
     void setThemeMode(const QString &mode, bool persist = true); void applyTheme(bool dark);
     void applyFont();
+    bool isServerDetailPage(int page) const;
+    void navigateBack();
+    void positionToast();
+    void stopComponentTransition();
+    void animateComponents();
     void rebuildNavigation(); void filterServerList(); void openServerDetail(const QString &id); void probeNextServer();
     void refreshVersions(); void installServer(); void checkFrpProvider(); void openFrpPortal(bool login);
     void loadTunnelPage(); void refreshRemoteTunnels(); void selectTunnel(); void createRemoteTunnel();
@@ -47,6 +53,8 @@ private:
     void frpRequest(const QString &provider, const QString &operation, const QJsonObject &payload, std::function<void(QJsonObject,QString)> done, int attempt = 1);
     void scanMods(const QStringList &files); void renderMods(); void importMods();
     void searchMarketplace(); void downloadMarketplaceItem(); bool installMarketplaceFile(const MarketplaceFile &file); void updateDownloadTarget(); void setDownloadType(const QString &type);
+    void updateMarketplacePlatforms(); void refreshMarketplaceServers();
+    QString marketplaceGameVersion() const; QStringList marketplaceLoaders() const;
     void setMarketplaceBusy(bool busy);
     void updateMarketplaceSources();
     void chooseJava(QComboBox *target); void openDirectory(const QString &path);
@@ -90,9 +98,11 @@ private:
     Ui::Hero *m_hero=nullptr;
     QWidget *m_titlebar=nullptr, *m_sidebar=nullptr, *m_serverContainer=nullptr, *m_navContainer=nullptr;
     QSystemTrayIcon *m_tray=nullptr;
-    bool m_sidebarCollapsed=false;
+    QPushButton *m_navigationBack=nullptr;
+    QLabel *m_toast=nullptr;
+    QTimer *m_toastTimer=nullptr;
     QVBoxLayout *m_serverLayout=nullptr;
-    QVBoxLayout *m_sidebarLayout=nullptr,*m_navLayout=nullptr;
+    QVBoxLayout *m_navLayout=nullptr;
     QStackedWidget *m_pages=nullptr;
     QButtonGroup *m_nav=nullptr, *m_cores=nullptr;
     QLabel *m_pageCaption=nullptr, *m_globalStatus=nullptr, *m_coreDescription=nullptr;
@@ -109,7 +119,7 @@ private:
     QComboBox *m_java=nullptr,*m_defaultJava=nullptr;
     QLineEdit *m_marketQuery=nullptr,*m_curseForgeKey=nullptr;
     QString m_manualMarketVersion;
-    int m_manualMarketLoader=0;
+    QMap<QString,QString> m_manualMarketPlatform;
     QComboBox *m_marketSource=nullptr,*m_marketCategory=nullptr,*m_marketVersion=nullptr,*m_marketServer=nullptr,*m_marketLoader=nullptr,*m_marketSort=nullptr;
     QTreeWidget *m_marketResults=nullptr; QLabel *m_marketStatus=nullptr; QProgressBar *m_marketProgress=nullptr; QPushButton *m_marketDownload=nullptr,*m_marketPrev=nullptr,*m_marketNext=nullptr; int m_marketPage=0;
     QLineEdit *m_serverSearch=nullptr;
@@ -146,7 +156,9 @@ private:
     QPushButton *m_cancelEdit=nullptr,*m_saveEdit=nullptr;
     QPushButton *m_install=nullptr, *m_refresh=nullptr, *m_modImport=nullptr, *m_modAdd=nullptr;
     QPushButton *m_lightButton=nullptr, *m_darkButton=nullptr, *m_systemThemeButton=nullptr;
-    QWidget *m_themeTransition=nullptr; QParallelAnimationGroup *m_themeAnimation=nullptr;
+    QVariantAnimation *m_componentAnimation=nullptr;
+    QList<QPointer<QWidget>> m_animatedWidgets;
+    QString m_appliedAccent;
     QString m_themeModeValue="system", m_accentValue="#66b2ff";
     QProgressBar *m_progress=nullptr;
     QTreeWidget *m_modTable=nullptr;

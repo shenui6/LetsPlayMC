@@ -3,8 +3,16 @@
 #include <QIcon>
 #include <QWidget>
 #include <QProxyStyle>
+#include <QPlainTextEdit>
 
 namespace Ui {
+class MultilineEdit final : public QPlainTextEdit {
+public:
+    using QPlainTextEdit::QPlainTextEdit;
+protected:
+    void wheelEvent(QWheelEvent *event) override;
+};
+
 class LauncherStyle final : public QProxyStyle {
 public:
     LauncherStyle();

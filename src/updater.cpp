@@ -1,3 +1,4 @@
+#include "downloadsources.h"
 #include "updater.h"
 #include <QCryptographicHash>
 #include <QFile>
@@ -76,12 +77,7 @@ QString Updater::assetName() const {
 #endif
 }
 QStringList Updater::sourceUrls(const QString &url,const QString &preference,const QStringList &mirrors) const {
-    QStringList result; const QStringList list=mirrors;
-    auto addMirror=[&](const QString &m){const auto clean=m.trimmed().remove(QRegularExpression("/$"));if(!clean.isEmpty())result<<clean+"/"+url;};
-    if(preference=="官方源")result<<url;
-    else if(preference.startsWith("镜像：")){const auto host=preference.mid(3);if(list.contains(host))addMirror(host);result<<url;for(const auto &m:list)if(m!=host)addMirror(m);}
-    else {for(const auto &m:list)addMirror(m);result<<url;}
-    result.removeDuplicates();return result;
+    return DownloadSources::urls(QUrl(url),preference,mirrors);
 }
 void Updater::checkForUpdates(bool userInitiated,bool includeDev){if(m_checking||m_downloading)return;m_checking=true;m_hasUpdate=false;m_release={};m_userInitiated=userInitiated;m_includeDev=includeDev;emit statusChanged(includeDev?"正在检查 GitHub 最新版本（含 dev）…":"正在检查 GitHub 最新稳定版…");fetchRelease();}
 void Updater::fetchRelease(){
@@ -173,7 +169,7 @@ void Updater::finishReleaseCheck(){
 void Updater::downloadAndInstall(const QString &preference,const QStringList &mirrors){if(m_checking||m_downloading)return;if(!canApplyUpdate()){emit failed("请通过原安装渠道升级当前版本。");return;}if(!m_hasUpdate){emit failed("没有可下载的新版本，请先检查更新。");return;}m_downloading=true;m_assetUrl.clear();m_sha256.clear();m_preference=preference;m_mirrors=mirrors;const QString wanted=assetName();if(wanted.isEmpty()){emit failed("当前系统暂不支持自动更新。");return;}for(const auto &v:m_release.value("assets").toArray()){const auto o=v.toObject();if(o.value("name").toString().endsWith(wanted))m_assetUrl=o.value("browser_download_url").toString();}if(m_assetUrl.isEmpty()){emit failed("此版本没有适用于当前系统的便携包："+wanted);return;}fetchChecksums();}
 void Updater::fetchChecksums(){QString sumsUrl;for(const auto &v:m_release.value("assets").toArray())if(v.toObject().value("name").toString()=="SHA256SUMS.txt")sumsUrl=v.toObject().value("browser_download_url").toString();if(sumsUrl.isEmpty()){emit failed("该 Release 没有 SHA256SUMS.txt，已停止更新以保护现有文件。");return;}fetch(QStringList{sumsUrl},0,[this](QByteArray bytes){const auto lines=QString::fromUtf8(bytes).split('\n');const auto asset=assetName();for(const auto &line:lines){const auto parts=line.trimmed().split(QRegularExpression("\\s+"));if(parts.size()>=2&&QString(parts.last()).remove('*').endsWith(asset)){m_sha256=parts.first().toLower();break;}}if(m_sha256.size()!=64){emit failed("校验文件中没有当前平台文件的 SHA-256。");return;}m_assetSources=sourceUrls(m_assetUrl,m_preference,m_mirrors);rankSources(m_assetSources,[this](QStringList ordered){beginDownload(ordered,0);});},"SHA256 校验文件");}
 void Updater::rankSources(const QStringList &urls,const std::function<void(QStringList)> &done){
-    if(!m_preference.startsWith("优先选择最快")||urls.size()<2){done(urls);return;}
+    if(DownloadSources::preference(m_preference,DownloadSources::mirrorBases(m_mirrors))!=DownloadSources::fastest||urls.size()<2){done(urls);return;}
     struct Probe { QStringList original, ranked; QHash<QNetworkReply*,QElapsedTimer> timers; QList<QPair<qint64,QString>> completed; int remaining=0; bool finished=false; std::function<void(QStringList)> callback; };
     auto state=std::make_shared<Probe>();state->original=urls;state->remaining=urls.size();state->callback=done;
     auto finish=[state]{if(state->finished)return;state->finished=true;std::sort(state->completed.begin(),state->completed.end(),[](const auto &a,const auto &b){return a.first<b.first;});for(const auto &item:state->completed)state->ranked<<item.second;for(const auto &url:state->original)if(!state->ranked.contains(url))state->ranked<<url;state->callback(state->ranked);};

@@ -1,3 +1,4 @@
+#include "downloadsources.h"
 #include "servermanager.h"
 #include "corecatalog.h"
 #include "jarinspection.h"
@@ -312,10 +313,10 @@ void ServerManager::fetchVersions(const QString &core, bool snapshots) {
 void ServerManager::download(const QUrl &url, const QString &path, const QByteArray &expectedHash,
                              const QString &algorithm, Done callback) {
     if (url.scheme() != "https" || url.host().isEmpty()) { callback("拒绝非 HTTPS 下载地址。"); return; }
-    QSettings settings; const int preference=settings.value("core/sourcePreference",0).toInt();
-    auto candidates=std::make_shared<QStringList>(); const QString original=url.toString(QUrl::FullyEncoded);
-    if(preference!=1){for(const auto &line:settings.value("core/mirrors").toStringList()){const auto templ=line.trimmed();if(templ.isEmpty()||!templ.contains("{url}"))continue;QString target=templ;target.replace("{url}",QString::fromLatin1(QUrl::toPercentEncoding(original)));QUrl parsed(target);if(parsed.scheme()=="https"&&!parsed.host().isEmpty())candidates->append(target);}}
-    candidates->append(original);candidates->removeDuplicates();
+    QSettings settings;
+    const auto mirrors=DownloadSources::mirrorBases(settings.value("core/mirrors",DownloadSources::defaults).toStringList());
+    const auto preference=DownloadSources::preference(settings.value("core/sourcePreference").toString(),mirrors);
+    auto candidates=std::make_shared<QStringList>(DownloadSources::urls(url,preference,mirrors,!expectedHash.isEmpty()));
     auto beginDownload=std::make_shared<std::function<void(int)>>();
     *beginDownload=[this,candidates,path,expectedHash,algorithm,callback,beginDownload](int index){
         if(index>=candidates->size()){callback("所有核心下载源均失败或未通过官方摘要校验。");return;}
@@ -332,9 +333,9 @@ void ServerManager::download(const QUrl &url, const QString &path, const QByteAr
             if(error.isEmpty()){callback({});return;}if(error.contains("磁盘写入")||error.contains("无法保存")){callback(error);return;}emit installationProgress(-1,error+" 正在尝试下一个下载源…");(*beginDownload)(index+1);
         });
     };
-    if(preference!=0||candidates->size()<2){(*beginDownload)(0);return;}
+    if(preference!=DownloadSources::fastest||candidates->size()<2){(*beginDownload)(0);return;}
     auto ranked=std::make_shared<QList<QPair<qint64,QString>>>();auto remaining=std::make_shared<int>(candidates->size());
-    for(const auto &candidate:*candidates){QNetworkRequest probeRequest{QUrl(candidate)};probeRequest.setTransferTimeout(12000);auto *probe=m_network.head(probeRequest);probe->setProperty("probeStarted",QDateTime::currentMSecsSinceEpoch());connect(probe,&QNetworkReply::finished,this,[probe,ranked,remaining,candidates,beginDownload]{const int code=probe->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();const qint64 elapsed=QDateTime::currentMSecsSinceEpoch()-probe->property("probeStarted").toLongLong();const QString source=probe->request().url().toString(QUrl::FullyEncoded);ranked->append({code>=200&&code<500?elapsed:1000000+elapsed,source});probe->deleteLater();if(--(*remaining)==0){std::sort(ranked->begin(),ranked->end(),[](const auto&a,const auto&b){return a.first<b.first;});QStringList ordered;for(const auto &entry:*ranked)ordered<<entry.second;for(const auto &entry:*candidates)if(!ordered.contains(entry))ordered<<entry;*candidates=ordered;(*beginDownload)(0);}});}
+    for(const auto &candidate:*candidates){QNetworkRequest probeRequest{QUrl(candidate)};probeRequest.setTransferTimeout(12000);auto *probe=m_network.head(probeRequest);probe->setProperty("probeStarted",QDateTime::currentMSecsSinceEpoch());connect(probe,&QNetworkReply::finished,this,[probe,ranked,remaining,candidates,beginDownload]{const int code=probe->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();const qint64 elapsed=QDateTime::currentMSecsSinceEpoch()-probe->property("probeStarted").toLongLong();const QString source=probe->request().url().toString(QUrl::FullyEncoded);ranked->append({probe->error()==QNetworkReply::NoError&&code>=200&&code<400?elapsed:1000000+elapsed,source});probe->deleteLater();if(--(*remaining)==0){std::sort(ranked->begin(),ranked->end(),[](const auto&a,const auto&b){return a.first<b.first;});QStringList ordered;for(const auto &entry:*ranked)ordered<<entry.second;for(const auto &entry:*candidates)if(!ordered.contains(entry))ordered<<entry;*candidates=ordered;(*beginDownload)(0);}});}
 }
 
 QString ServerManager::prepareProfile(ServerProfile &p, bool acceptEula) {

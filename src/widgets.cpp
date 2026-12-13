@@ -4,9 +4,15 @@
 #include <QLinearGradient>
 #include <QStyleOption>
 #include <QColor>
+#include <QWheelEvent>
 #include <cmath>
 
 namespace Ui {
+void MultilineEdit::wheelEvent(QWheelEvent *event) {
+    QPlainTextEdit::wheelEvent(event);
+    event->accept(); // The surrounding page stays put even at the document edges.
+}
+
 LauncherStyle::LauncherStyle():QProxyStyle("Fusion") { setObjectName("LauncherStyle"); }
 int LauncherStyle::pixelMetric(PixelMetric metric,const QStyleOption *option,const QWidget *widget) const {
     switch(metric){
@@ -161,9 +167,8 @@ QString styleSheet(bool dark, const QString &accentColor) {
         QPushButton#nav { background:transparent; border:none; text-align:left; padding:9px 11px; border-radius:5px; font-size:14px; }
         QPushButton#nav:hover { background:%5; }
         QPushButton#nav:checked { background:%11; color:%12; font-weight:600; }
-        QPushButton#nav[compact="true"] { text-align:center; padding:9px 0; }
-        QPushButton#windowButton { background:transparent; border:none; border-radius:5px; padding:4px; }
-        QPushButton#windowButton:hover { background:%4; }
+        QPushButton#windowButton,QPushButton#navigationBack { background:transparent; border:none; border-radius:5px; padding:4px; }
+        QPushButton#windowButton:hover,QPushButton#navigationBack:hover { background:%4; }
         QPushButton#closeButton { background:transparent; border:none; border-radius:5px; padding:4px; }
         QPushButton#closeButton:hover { background:#e66d77; }
         QPushButton#core { text-align:left; padding:14px; border:1px solid %4; border-radius:6px; background:%2; }
@@ -171,7 +176,8 @@ QString styleSheet(bool dark, const QString &accentColor) {
         QPushButton#core:hover { border-color:%6; }
         QLineEdit,QComboBox,QSpinBox { background:%7; border:1px solid %4; border-radius:6px; padding:9px 11px; min-height:18px; selection-background-color:%6; selection-color:%9; }
         QLineEdit:focus,QComboBox:focus,QSpinBox:focus { border-color:%6; }
-        QLineEdit:disabled,QComboBox:disabled { color:%3; }
+        QLineEdit:disabled,QComboBox:disabled,QSpinBox:disabled { color:%3; background:%16; }
+        QComboBox QAbstractItemView::item:disabled { color:%3; background:%16; }
         QComboBox::drop-down { border:none; width:25px; }
         QComboBox::down-arrow { image:url(:/assets/chevron-down.xpm); width:10px; height:6px; }
         QComboBox QAbstractItemView { background:%2; color:%1; selection-background-color:%5; border:1px solid %4; padding:4px; }
@@ -185,6 +191,9 @@ QString styleSheet(bool dark, const QString &accentColor) {
         QScrollBar::handle:vertical { background:%4; border-radius:3px; min-height:32px; }
         QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0px; }
         QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:none; }
+        QFrame#mirrorField { background:%7; border:1px solid %4; border-radius:8px; }
+        QLabel#fixedOfficialSource { background:%5; border:0; border-bottom:1px solid %4; border-top-left-radius:7px; border-top-right-radius:7px; padding:7px 12px; font-weight:600; }
+        QFrame#mirrorField QPlainTextEdit { border:0; border-top-left-radius:0; border-top-right-radius:0; padding:8px 11px; }
         QPlainTextEdit { background:%7; border:1px solid %4; border-radius:8px; padding:12px; selection-background-color:%6; selection-color:%9; }
         QTreeWidget { background:%2; alternate-background-color:%7; border:1px solid %4; border-radius:8px; outline:none; }
         QTreeWidget::item { padding:10px 6px; border-bottom:1px solid %4; }
@@ -195,11 +204,12 @@ QString styleSheet(bool dark, const QString &accentColor) {
         QSlider::groove:horizontal { background:%4; height:5px; border-radius:2px; }
         QSlider::sub-page:horizontal { background:%6; border-radius:2px; }
         QSlider::handle:horizontal { background:%2; border:3px solid %6; width:12px; height:12px; margin:-6px 0; border-radius:8px; }
+        QLabel#navigationToast { background:%2; color:%1; border:1px solid %4; border-radius:12px; padding:9px 19px; font-weight:600; }
         QToolTip { background:%2; color:%1; border:1px solid %4; padding:8px; }
         QMenu { background:%2; color:%1; border:1px solid %4; padding:5px; }
         QMenu::item { padding:8px 20px; }
         QMenu::item:selected { background:%5; }
         QMessageBox,QDialog { background:%8; }
-    )").arg(text,panel,sub,border,hover,accent,input,bg).arg(primaryText,accentHover,accentSoft,accentSurfaceText,softText,dark?"#ffbf78":"#984400",dark?"#233e54":"#dff1ff");
+    )").arg(text,panel,sub,border,hover,accent,input,bg).arg(primaryText,accentHover,accentSoft,accentSurfaceText,softText,dark?"#ffbf78":"#984400",dark?"#233e54":"#dff1ff").arg(dark?"#30343a":"#e5e8ed");
 }
 }
