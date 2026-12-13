@@ -40,6 +40,8 @@
   </tr>
 </table>
 
+首页性能卡片使用示例采样数据展示图表样式；应用运行时会采集并显示本机实时数据。截图页脚中的 `vREADME` 仅用于区分文档图片，不代表软件版本。
+
 ![下载页的 Minecraft 版本和服务器并排筛选](docs/images/downloads.png)
 
 <details>
