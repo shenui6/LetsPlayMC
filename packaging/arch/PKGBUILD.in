@@ -3,6 +3,7 @@ pkgver=@PKGVER@
 pkgrel=1
 pkgdesc='Native Minecraft server assistant'
 arch=('x86_64')
+options=('!debug')
 url='https://github.com/shenui6/LetsPlayMC'
 license=('MIT')
 depends=('gcc-libs' 'glibc' 'libarchive' 'openssl' 'qt6-base' 'tomlplusplus' 'yaml-cpp')

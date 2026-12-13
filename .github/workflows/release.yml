@@ -78,27 +78,19 @@ jobs:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       APP_VERSION: ${{ needs.prepare.outputs.version }}
       IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RELEASE_COMMIT: ${{ github.sha }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: portable-*
           merge-multiple: true
           path: release-assets
       - name: Validate complete asset set and generate checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd release-assets
-          for arch in amd64 arm64; do
-            for asset in Windows-$arch-portable.zip Windows-$arch.msi macOS-$arch-portable.zip macOS-$arch.dmg Linux-$arch-portable.tar.gz Linux-$arch.deb Linux-$arch.rpm; do
-              test -s "LetsPlayMC-$APP_VERSION-$asset"
-            done
-          done
-          test "$(find . -maxdepth 1 -name '*.pkg.tar.zst' | wc -l)" -eq 1
-          sha256sum *.zip *.tar.gz *.pkg.tar.zst *.msi *.dmg *.deb *.rpm > SHA256SUMS.txt
+        run: python3 scripts/validate-release-assets.py "$APP_VERSION" release-assets
       - name: Prepare release notes
         shell: bash
         run: |
@@ -117,6 +109,8 @@ jobs:
           fi
           printf '\n构建提交：`%s`\n' "$RELEASE_COMMIT" >> release-notes.md
       - name: Upload privately, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
