@@ -10,3 +10,8 @@
 __pycache__/
 *.py[cod]
 /.DS_Store
+
+/node_modules/
+/src-tauri/target/
+*.tsbuildinfo
+/src-tauri/gen/schemas/

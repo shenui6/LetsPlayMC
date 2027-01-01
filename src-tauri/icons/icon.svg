@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none">
+  <title>LetsPlayMC — LPMC</title>
+  <desc>Blue monoline LPMC monogram designed for shenshui6.</desc>
+  <defs><linearGradient id="blue" x1="9" y1="8" x2="56" y2="57" gradientUnits="userSpaceOnUse"><stop stop-color="#62b5ff"/><stop offset=".48" stop-color="#3987ef"/><stop offset="1" stop-color="#2365d8"/></linearGradient></defs>
+  <g stroke="url(#blue)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 10V30H28"/>
+    <path d="M37 30V10H48C57 10 57 24 48 24H37"/>
+    <path d="M12 55V39L20 47L28 39V55"/>
+    <path d="M54 41C51 38 48 37 45 38C34 38 34 56 45 56C49 57 52 55 54 53"/>
+  </g>
+</svg>

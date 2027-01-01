@@ -1,0 +1,25 @@
+[package]
+name = "letsplaymc"
+version = "0.2.0"
+description = "LetsPlayMC Minecraft server assistant"
+authors = ["shenshui6"]
+edition = "2021"
+license = "MIT"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.33"
+zip = { version = "2.2", default-features = false, features = ["deflate", "bzip2", "xz", "zstd"] }
+walkdir = "2.5"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
