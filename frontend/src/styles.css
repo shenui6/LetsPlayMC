@@ -126,3 +126,5 @@ body, button, input, select, textarea { font-family:var(--font-family); }
 :root[data-theme='dark'] .lpmc-build-notice { color:#ffd7a9; background:#4d280e; border-color:#a95b21; }
 .lpmc-build-notice .lpmc-toast-dismiss { flex:none; width:28px; height:28px; min-width:28px; min-height:28px; border-radius:7px; color:inherit; background:transparent; }
 .lpmc-build-notice .lpmc-toast-dismiss[data-hovered] { background:color-mix(in srgb,currentColor 12%,transparent); }
+
+.update-notes { white-space:pre-wrap; overflow-wrap:anywhere; }

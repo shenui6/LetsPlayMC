@@ -31,12 +31,12 @@ class ReleaseVersionTests(unittest.TestCase):
 
 class ReleaseAssetsTests(unittest.TestCase):
     asset_suffixes = (
-        "Windows-amd64-portable.zip", "Windows-amd64.msi",
-        "Windows-arm64-portable.zip", "Windows-arm64.msi",
-        "macOS-amd64-portable.zip", "macOS-amd64.dmg",
-        "macOS-arm64-portable.zip", "macOS-arm64.dmg",
-        "Linux-amd64-portable.tar.gz", "Linux-amd64.deb", "Linux-amd64.rpm",
-        "Linux-arm64-portable.tar.gz", "Linux-arm64.deb", "Linux-arm64.rpm",
+        "Windows-amd64-tauri-portable.zip", "Windows-amd64-tauri.msi",
+        "Windows-arm64-tauri-portable.zip", "Windows-arm64-tauri.msi",
+        "macOS-amd64-tauri-portable.zip", "macOS-amd64-tauri.dmg",
+        "macOS-arm64-tauri-portable.zip", "macOS-arm64-tauri.dmg",
+        "Linux-amd64-tauri-portable.tar.gz", "Linux-amd64-tauri.deb", "Linux-amd64-tauri.rpm",
+        "Linux-arm64-tauri-portable.tar.gz", "Linux-arm64-tauri.deb", "Linux-arm64-tauri.rpm",
     )
 
     def make_assets(self, directory, version, arch_package):
@@ -81,8 +81,8 @@ class ReleaseAssetsTests(unittest.TestCase):
             directory = Path(tmp)
             version = "26.1.2"
             self.make_assets(directory, version, "letsplaymc-26.1.2-1-x86_64.pkg.tar.zst")
-            missing = "LetsPlayMC-26.1.2-Windows-arm64.msi"
-            empty = "LetsPlayMC-26.1.2-Linux-amd64.rpm"
+            missing = "LetsPlayMC-26.1.2-Windows-arm64-tauri.msi"
+            empty = "LetsPlayMC-26.1.2-Linux-amd64-tauri.rpm"
             (directory / missing).unlink()
             (directory / empty).write_bytes(b"")
             result = self.run_validator(directory, version)

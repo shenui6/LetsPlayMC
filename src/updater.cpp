@@ -160,14 +160,22 @@ void Updater::finishReleaseCheck(){
     m_version=m_release.value("tag_name").toString();
     static const QRegularExpression versionPattern(R"(^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$)");
     if(!versionPattern.match(m_version).hasMatch()){emit failed("GitHub 返回的版本号无效。");return;}
+    const QString wanted = "LetsPlayMC-"+comparable(m_version)+"-"+assetName();
+    const auto assets = m_release.value("assets").toArray();
+    if (assetName().isEmpty() || std::none_of(assets.begin(), assets.end(), [&](const auto &asset) { return asset.toObject().value("name").toString() == wanted; })) {
+        m_hasUpdate=false;
+        if(m_userInitiated) emit statusChanged("没有可用于当前 Qt 版本和平台的更新包。");
+        emit noUpdate();
+        return;
+    }
     const QString current=QStringLiteral(LETSPLAYMC_VERSION);
     m_hasUpdate=compareVersions(m_version,current)>0;
     if(!m_hasUpdate){emit statusChanged("已是最新版本 v"+current);if(m_userInitiated)emit noUpdate();return;}
     emit statusChanged("发现新版本 v"+comparable(m_version));
     emit updateAvailable(comparable(m_version),m_release.value("body").toString());
 }
-void Updater::downloadAndInstall(const QString &preference,const QStringList &mirrors){if(m_checking||m_downloading)return;if(!canApplyUpdate()){emit failed("请通过原安装渠道升级当前版本。");return;}if(!m_hasUpdate){emit failed("没有可下载的新版本，请先检查更新。");return;}m_downloading=true;m_assetUrl.clear();m_sha256.clear();m_preference=preference;m_mirrors=mirrors;const QString wanted=assetName();if(wanted.isEmpty()){emit failed("当前系统暂不支持自动更新。");return;}for(const auto &v:m_release.value("assets").toArray()){const auto o=v.toObject();if(o.value("name").toString().endsWith(wanted))m_assetUrl=o.value("browser_download_url").toString();}if(m_assetUrl.isEmpty()){emit failed("此版本没有适用于当前系统的便携包："+wanted);return;}fetchChecksums();}
-void Updater::fetchChecksums(){QString sumsUrl;for(const auto &v:m_release.value("assets").toArray())if(v.toObject().value("name").toString()=="SHA256SUMS.txt")sumsUrl=v.toObject().value("browser_download_url").toString();if(sumsUrl.isEmpty()){emit failed("该 Release 没有 SHA256SUMS.txt，已停止更新以保护现有文件。");return;}fetch(QStringList{sumsUrl},0,[this](QByteArray bytes){const auto lines=QString::fromUtf8(bytes).split('\n');const auto asset=assetName();for(const auto &line:lines){const auto parts=line.trimmed().split(QRegularExpression("\\s+"));if(parts.size()>=2&&QString(parts.last()).remove('*').endsWith(asset)){m_sha256=parts.first().toLower();break;}}if(m_sha256.size()!=64){emit failed("校验文件中没有当前平台文件的 SHA-256。");return;}m_assetSources=sourceUrls(m_assetUrl,m_preference,m_mirrors);rankSources(m_assetSources,[this](QStringList ordered){beginDownload(ordered,0);});},"SHA256 校验文件");}
+void Updater::downloadAndInstall(const QString &preference,const QStringList &mirrors){if(m_checking||m_downloading)return;if(!canApplyUpdate()){emit failed("请通过原安装渠道升级当前版本。");return;}if(!m_hasUpdate){emit failed("没有可下载的新版本，请先检查更新。");return;}m_downloading=true;m_assetUrl.clear();m_sha256.clear();m_preference=preference;m_mirrors=mirrors;const QString suffix=assetName();const QString wanted="LetsPlayMC-"+comparable(m_version)+"-"+suffix;if(suffix.isEmpty()){emit failed("当前系统暂不支持自动更新。");return;}for(const auto &v:m_release.value("assets").toArray()){const auto o=v.toObject();if(o.value("name").toString()==wanted)m_assetUrl=o.value("browser_download_url").toString();}if(m_assetUrl.isEmpty()){emit failed("此版本没有适用于当前系统的便携包："+wanted);return;}fetchChecksums();}
+void Updater::fetchChecksums(){QString sumsUrl;for(const auto &v:m_release.value("assets").toArray())if(v.toObject().value("name").toString()=="SHA256SUMS.txt")sumsUrl=v.toObject().value("browser_download_url").toString();if(sumsUrl.isEmpty()){emit failed("该 Release 没有 SHA256SUMS.txt，已停止更新以保护现有文件。");return;}fetch(QStringList{sumsUrl},0,[this](QByteArray bytes){const auto lines=QString::fromUtf8(bytes).split('\n');const auto asset="LetsPlayMC-"+comparable(m_version)+"-"+assetName();for(const auto &line:lines){const auto parts=line.trimmed().split(QRegularExpression("\\s+"));if(parts.size()>=2&&QString(parts.last()).remove('*')==asset){m_sha256=parts.first().toLower();break;}}if(m_sha256.size()!=64){emit failed("校验文件中没有当前平台文件的 SHA-256。");return;}m_assetSources=sourceUrls(m_assetUrl,m_preference,m_mirrors);rankSources(m_assetSources,[this](QStringList ordered){beginDownload(ordered,0);});},"SHA256 校验文件");}
 void Updater::rankSources(const QStringList &urls,const std::function<void(QStringList)> &done){
     if(DownloadSources::preference(m_preference,DownloadSources::mirrorBases(m_mirrors))!=DownloadSources::fastest||urls.size()<2){done(urls);return;}
     struct Probe { QStringList original, ranked; QHash<QNetworkReply*,QElapsedTimer> timers; QList<QPair<qint64,QString>> completed; int remaining=0; bool finished=false; std::function<void(QStringList)> callback; };

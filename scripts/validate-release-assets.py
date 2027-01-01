@@ -11,7 +11,7 @@ def expected_assets(version: str) -> set[str]:
         "Linux": ("-portable.tar.gz", ".deb", ".rpm"),
     }
     assets = {
-        f"LetsPlayMC-{version}-{platform}-{arch}{suffix}"
+        f"LetsPlayMC-{version}-{platform}-{arch}-tauri{suffix}"
         for platform, suffixes in formats.items()
         for arch in ("amd64", "arm64")
         for suffix in suffixes

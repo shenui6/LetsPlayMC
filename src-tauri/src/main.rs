@@ -1,3 +1,5 @@
+mod updater;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -147,9 +149,9 @@ fn save_servers_file(app: &AppHandle, servers: &[Server]) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn app_info() -> serde_json::Value {
+fn app_info(app: AppHandle) -> serde_json::Value {
     serde_json::json!({
-        "version": VERSION,
+        "version": app.package_info().version.to_string(),
         "origin": if option_env!("GITHUB_REPOSITORY") == Some("shenui6/LetsPlayMC") { "官方构建" } else { "非官方构建" },
         "author": "shenshui6"
     })
@@ -1160,6 +1162,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             app_info,
+            updater::check_update,
             list_servers,
             save_servers,
             port_status,

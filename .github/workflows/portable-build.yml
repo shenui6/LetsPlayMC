@@ -1,268 +1,128 @@
-name: Build portable applications
-
+name: Build Tauri applications
 on:
   workflow_call:
     inputs:
       version:
-        description: Full application version
-        required: true
         type: string
-
+        required: true
 permissions:
   contents: read
-
+env:
+  APP_VERSION: ${{ inputs.version }}
 jobs:
-  windows:
-    name: Windows ${{ matrix.arch }}
+  desktop:
+    name: Tauri ${{ matrix.platform }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: amd64, runner: windows-latest, system: UCRT64, prefix: mingw-w64-ucrt-x86_64 }
-          - { arch: arm64, runner: windows-11-arm, system: CLANGARM64, prefix: mingw-w64-clang-aarch64 }
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: msys2 {0}
+          - { platform: windows, arch: amd64, runner: windows-latest }
+          - { platform: windows, arch: arm64, runner: windows-11-arm }
+          - { platform: macos, arch: amd64, runner: macos-15-intel }
+          - { platform: macos, arch: arm64, runner: macos-15 }
+          - { platform: linux, arch: amd64, runner: ubuntu-22.04 }
+          - { platform: linux, arch: arm64, runner: ubuntu-22.04-arm }
     env:
-      APP_VERSION: ${{ inputs.version }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/setup-node@v4
         with:
-          msystem: ${{ matrix.system }}
-          update: true
-          install: >-
-            ${{ matrix.prefix }}-toolchain ${{ matrix.prefix }}-cmake ${{ matrix.prefix }}-ninja
-            ${{ matrix.prefix }}-qt6-base ${{ matrix.prefix }}-libarchive ${{ matrix.prefix }}-yaml-cpp
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.x"
-      - name: Configure and build
+          node-version: '24'
+          cache: npm
+      - name: Install Rust
+        shell: bash
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLETSPLAYMC_VERSION="$APP_VERSION"
-          cmake --build build --parallel 2
-      - name: Test
+          rustup update stable
+          rustup default stable
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          case "$ARCH:$host" in amd64:x86_64-*|arm64:aarch64-*) ;; *) echo "Unexpected Rust host: $host for $ARCH" >&2; exit 1;; esac
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
         run: |
-          if ! ctest --test-dir build --output-on-failure --timeout 120; then
-            for log in build/features-test.txt build/ui-test.txt; do
-              if [ -s "$log" ]; then cat "$log"; fi
-            done
-            exit 1
-          fi
-      - name: Locate Qt
-        id: qt
-        run: echo "bin=$(cygpath -m "$MINGW_PREFIX/bin")" >> "$GITHUB_OUTPUT"
-      - name: Fetch verified FRPC
-        shell: pwsh
-        run: python scripts/fetch-frpc.py --target-os windows --arch ${{ matrix.arch }} --output build/frpc/frpc.exe
-      - name: Collect portable dependencies
-        shell: pwsh
-        env:
-          QT_BIN: ${{ steps.qt.outputs.bin }}
-        run: ./scripts/package-windows.ps1 -QtBin $env:QT_BIN
-      - name: Verify standalone launch and archive
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev rpm
+      - name: Set application version
+        shell: bash
+        run: |
+          node --input-type=module -e 'import fs from "node:fs"; const p="src-tauri/tauri.conf.json", c=JSON.parse(fs.readFileSync(p)); const v=process.env.APP_VERSION; if (!/^\d+\.\d+\.\d+(?:-dev\.\d+)?$/.test(v)) throw Error("Invalid application version"); c.version=v; fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n");'
+      - run: npm ci
+      - name: Package Windows EXE and MSI
+        if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $env:QT_PLUGIN_PATH = ''
-          $program = Join-Path $PWD 'dist/LetsPlayMC-Windows/LetsPlayMC.exe'
-          $process = Start-Process -FilePath $program -ArgumentList '--screenshot','build/portable-smoke.png' -Wait -PassThru
-          if ($process.ExitCode -ne 0 -or -not (Test-Path build/portable-smoke.png)) { throw 'Portable application failed to launch' }
-          Compress-Archive -Path dist/LetsPlayMC-Windows -DestinationPath "dist/LetsPlayMC-$env:APP_VERSION-Windows-${{ matrix.arch }}-portable.zip"
-      - name: Build MSI
-        shell: pwsh
-        run: |
+          npm run tauri build -- --no-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path dist/LetsPlayMC-Windows,release-assets | Out-Null
+          Copy-Item -LiteralPath src-tauri/target/release/letsplaymc.exe -Destination dist/LetsPlayMC-Windows/LetsPlayMC.exe
+          Compress-Archive -Path dist/LetsPlayMC-Windows -DestinationPath "release-assets/LetsPlayMC-$env:APP_VERSION-Windows-$env:ARCH-tauri-portable.zip"
           dotnet tool install --tool-path build/wix wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python scripts/package-msi.py --arch ${{ matrix.arch }} --version $env:APP_VERSION --wix build/wix/wix.exe
-      - name: Install and launch MSI
-        shell: pwsh
-        run: ./scripts/test-windows-installer.ps1 -Installer "dist/LetsPlayMC-$env:APP_VERSION-Windows-${{ matrix.arch }}.msi"
+          python scripts/package-msi.py --arch $env:ARCH --version $env:APP_VERSION --wix build/wix/wix.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item -LiteralPath "dist/LetsPlayMC-$env:APP_VERSION-Windows-$env:ARCH.msi" -Destination "release-assets/LetsPlayMC-$env:APP_VERSION-Windows-$env:ARCH-tauri.msi"
+      - name: Package macOS app and DMG
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          npm run tauri build -- --bundles app,dmg
+          mkdir release-assets
+          root=src-tauri/target/release/bundle
+          base="release-assets/LetsPlayMC-$APP_VERSION-macOS-$ARCH-tauri"
+          ditto -c -k --sequesterRsrc --keepParent "$root/macos/LetsPlayMC.app" "$base-portable.zip"
+          cp "$root"/dmg/*.dmg "$base.dmg"
+      - name: Package Linux tarball, DEB and RPM
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          npm run tauri build -- --bundles deb,rpm
+          root=src-tauri/target/release/bundle
+          mkdir -p release-assets stage/LetsPlayMC-Linux
+          base="release-assets/LetsPlayMC-$APP_VERSION-Linux-$ARCH-tauri"
+          install -m755 src-tauri/target/release/letsplaymc stage/LetsPlayMC-Linux/letsplaymc
+          printf '%s\n' '#!/bin/sh' 'exec "$(dirname "$0")/letsplaymc" "$@"' > stage/LetsPlayMC-Linux/LetsPlayMC.sh
+          chmod +x stage/LetsPlayMC-Linux/LetsPlayMC.sh
+          tar -C stage -czf "$base-portable.tar.gz" LetsPlayMC-Linux
+          cp "$root"/deb/*.deb "$base.deb"
+          cp "$root"/rpm/*.rpm "$base.rpm"
+      - name: Test Rust backend
+        run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
-          name: portable-windows-${{ matrix.arch }}
-          path: |
-            dist/*-portable.zip
-            dist/*.msi
+          name: portable-${{ matrix.platform }}-${{ matrix.arch }}
+          path: release-assets/*
           if-no-files-found: error
-          retention-days: 7
-
-  macos:
-    name: macOS ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: amd64, runner: macos-15-intel }
-          - { arch: arm64, runner: macos-15 }
-    timeout-minutes: 45
-    env:
-      APP_VERSION: ${{ inputs.version }}
-      QT_QPA_PLATFORM: offscreen
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install Homebrew dependencies (Apple Silicon)
-        if: matrix.arch == 'arm64'
-        run: |
-          brew install qtbase libarchive tomlplusplus yaml-cpp ninja
-          echo "QT_ROOT_DIR=$(brew --prefix qtbase)" >> "$GITHUB_ENV"
-          echo "ARCHIVE_PREFIX=$(brew --prefix libarchive)" >> "$GITHUB_ENV"
-      # Homebrew stopped publishing Intel Qt and libarchive bottles.
-      - name: Install prebuilt Qt (Intel)
-        if: matrix.arch == 'amd64'
-        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
-        with:
-          host: mac
-          target: desktop
-          arch: clang_64
-          version: '6.10.3'
-      - name: Install remaining dependencies (Intel)
-        if: matrix.arch == 'amd64'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: |
-          brew install tomlplusplus yaml-cpp
-          archive_version=3.8.11
-          archive_source="$RUNNER_TEMP/libarchive-$archive_version"
-          archive_prefix="$RUNNER_TEMP/libarchive-install"
-          archive_tar="$archive_source.tar.xz"
-          curl --fail --silent --show-error --location --retry 3 \
-            "https://www.libarchive.org/downloads/libarchive-$archive_version.tar.xz" -o "$archive_tar"
-          printf '%s  %s\n' a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2 "$archive_tar" | shasum -a 256 -c -
-          tar -xf "$archive_tar" -C "$RUNNER_TEMP"
-          cmake -S "$archive_source" -B "$archive_source/build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$archive_prefix" \
-            -DCMAKE_INSTALL_NAME_DIR="$archive_prefix/lib" \
-            -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF \
-            -DENABLE_OPENSSL=OFF -DENABLE_LIBB2=OFF -DENABLE_LZ4=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF
-          cmake --build "$archive_source/build" --parallel 3
-          cmake --install "$archive_source/build"
-          mkdir -p "$archive_prefix/share/licenses/libarchive"
-          install -m 644 "$archive_source/COPYING" "$archive_prefix/share/licenses/libarchive/COPYING"
-          echo "ARCHIVE_PREFIX=$archive_prefix" >> "$GITHUB_ENV"
-      - name: Configure and build
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-            -DLETSPLAYMC_VERSION="$APP_VERSION" \
-            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$ARCHIVE_PREFIX;$(brew --prefix tomlplusplus);$(brew --prefix yaml-cpp)"
-          cmake --build build --parallel 3
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-      - name: Fetch verified FRPC
-        run: python3 scripts/fetch-frpc.py --target-os darwin --arch ${{ matrix.arch }} --output build/frpc/frpc
-      - name: Collect portable dependencies and sign ad hoc
-        run: |
-          python3 scripts/package-macos.py --deploy-tool "$QT_ROOT_DIR/bin/macdeployqt" \
-            --libarchive-prefix "$ARCHIVE_PREFIX"
-      - name: Verify launch and archive app
-        run: |
-          env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC --screenshot build/portable-smoke.png
-          test -s build/portable-smoke.png
-          lipo dist/LetsPlayMC.app/Contents/MacOS/LetsPlayMC -verify_arch "$(uname -m)"
-          ditto -c -k --sequesterRsrc --keepParent dist/LetsPlayMC.app "dist/LetsPlayMC-$APP_VERSION-macOS-${{ matrix.arch }}-portable.zip"
-          mkdir -p build/dmg
-          ditto dist/LetsPlayMC.app build/dmg/LetsPlayMC.app
-          ln -s /Applications build/dmg/Applications
-          hdiutil create -volname LetsPlayMC -srcfolder build/dmg -format UDZO "dist/LetsPlayMC-$APP_VERSION-macOS-${{ matrix.arch }}.dmg"
-          hdiutil verify "dist/LetsPlayMC-$APP_VERSION-macOS-${{ matrix.arch }}.dmg"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: portable-macos-${{ matrix.arch }}
-          path: |
-            dist/*-portable.zip
-            dist/*.dmg
-          if-no-files-found: error
-          retention-days: 7
-
-  archlinux:
-    name: Arch Linux package
+  arch:
+    name: Arch Linux Tauri package
+    needs: desktop
     runs-on: ubuntu-latest
     container: archlinux:base-devel
-    timeout-minutes: 45
-    env:
-      APP_VERSION: ${{ inputs.version }}
     steps:
-      - name: Install dependencies
-        run: |
-          pacman -Syu --noconfirm --needed git sudo cmake ninja qt6-base libarchive tomlplusplus yaml-cpp openssl python zstd
-          useradd --create-home --shell /bin/bash builder
-          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
-          chmod 440 /etc/sudoers.d/builder
+      - run: pacman -Syu --noconfirm --needed git sudo
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Fetch verified FRPC
-        run: python scripts/fetch-frpc.py --target-os linux --arch amd64 --output build/frpc/frpc
-      - name: Build Arch package
-        run: bash scripts/build-arch-package.sh "$APP_VERSION" build/frpc/frpc
-      - name: Install and smoke test package
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-linux-amd64
+          path: arch-build
+      - name: Assemble pacman package from the Linux build
+        shell: bash
         run: |
-          pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
-          QT_QPA_PLATFORM=offscreen /usr/bin/LetsPlayMC --screenshot build/arch-package-smoke.png
-          test -s build/arch-package-smoke.png
+          cd arch-build
+          tar -xzf "LetsPlayMC-$APP_VERSION-Linux-amd64-tauri-portable.tar.gz"
+          tr -d '\r' < ../packaging/arch/PKGBUILD.tauri.in > PKGBUILD
+          sed -i "s/@PKGVER@/${APP_VERSION//-/_}/g" PKGBUILD
+          cp ../assets/logo.svg ../LICENSE .
+          useradd -m packager
+          chown -R packager:packager .
+          sudo -u packager makepkg --nodeps --noconfirm
       - uses: actions/upload-artifact@v4
         with:
           name: portable-archlinux
-          path: packaging/arch/*.pkg.tar.zst
+          path: arch-build/*.pkg.tar.zst
           if-no-files-found: error
-          retention-days: 7
-
-  linux:
-    name: Linux ${{ matrix.arch }} (Debian 12 baseline)
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: amd64, runner: ubuntu-latest }
-          - { arch: arm64, runner: ubuntu-24.04-arm }
-    container: debian:12
-    timeout-minutes: 30
-    env:
-      APP_VERSION: ${{ inputs.version }}
-      QT_QPA_PLATFORM: offscreen
-      LANG: C.UTF-8
-    steps:
-      - name: Install dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates build-essential cmake ninja-build \
-            qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins qt6-wayland libarchive-dev \
-            libtomlplusplus-dev libyaml-cpp-dev libssl-dev python3 rpm
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Configure and build
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLETSPLAYMC_VERSION="$APP_VERSION"
-          cmake --build build --parallel 2
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-      - name: Fetch verified FRPC
-        run: python3 scripts/fetch-frpc.py --target-os linux --arch ${{ matrix.arch }} --output build/frpc/frpc
-      - name: Collect portable dependencies
-        run: python3 scripts/package-linux.py --output dist/LetsPlayMC-Linux-${{ matrix.arch }}
-      - name: Verify launch and archive
-        run: |
-          env -u QT_PLUGIN_PATH dist/LetsPlayMC-Linux-${{ matrix.arch }}/LetsPlayMC.sh --screenshot build/portable-smoke.png
-          test -s build/portable-smoke.png
-          tar -czf "dist/LetsPlayMC-$APP_VERSION-Linux-${{ matrix.arch }}-portable.tar.gz" -C dist LetsPlayMC-Linux-${{ matrix.arch }}
-      - name: Build and verify DEB and RPM
-        run: python3 scripts/package-linux-installers.py --arch ${{ matrix.arch }} --version "$APP_VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: portable-linux-${{ matrix.arch }}
-          path: |
-            dist/*-portable.tar.gz
-            dist/*.deb
-            dist/*.rpm
-          if-no-files-found: error
-          retention-days: 7

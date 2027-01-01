@@ -1,0 +1,17 @@
+pkgname=letsplaymc
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='Minecraft Java server assistant (Tauri)'
+arch=('x86_64')
+url='https://github.com/shenui6/LetsPlayMC'
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator')
+options=('!debug' '!strip')
+
+package() {
+  install -Dm755 "$startdir/LetsPlayMC-Linux/letsplaymc" "$pkgdir/usr/bin/letsplaymc"
+  install -Dm644 "$startdir/logo.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.shenshui6.letsplaymc.svg"
+  install -Dm644 "$startdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -d "$pkgdir/usr/share/applications"
+  printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=LetsPlayMC' 'Exec=letsplaymc' 'Icon=io.shenshui6.letsplaymc' 'Terminal=false' 'Categories=Game;Utility;' > "$pkgdir/usr/share/applications/io.shenshui6.letsplaymc.desktop"
+}
