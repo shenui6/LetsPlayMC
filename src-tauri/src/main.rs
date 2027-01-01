@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod updater;
 
 use serde::{Deserialize, Serialize};
@@ -153,7 +155,9 @@ fn app_info(app: AppHandle) -> serde_json::Value {
     serde_json::json!({
         "version": app.package_info().version.to_string(),
         "origin": if option_env!("GITHUB_REPOSITORY") == Some("shenui6/LetsPlayMC") { "官方构建" } else { "非官方构建" },
-        "author": "shenshui6"
+        "author": "shenshui6",
+        "platform": std::env::consts::OS,
+        "architecture": std::env::consts::ARCH
     })
 }
 
@@ -187,14 +191,29 @@ fn save_servers(app: AppHandle, servers: Vec<Server>) -> Result<(), String> {
     save_servers_file(&app, &servers)
 }
 
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new(program)
+    }
+}
+
 fn find_owner(port: u16) -> Option<String> {
     let output = if cfg!(windows) {
-        Command::new("netstat")
+        background_command("netstat")
             .args(["-ano", "-p", "tcp"])
             .output()
             .ok()?
     } else {
-        Command::new("sh")
+        background_command("sh")
             .args(["-c", "netstat -ltnp 2>/dev/null || ss -ltnp"])
             .output()
             .ok()?
@@ -211,7 +230,7 @@ fn find_owner(port: u16) -> Option<String> {
             .and_then(|v| v.split('/').next());
         if let Some(pid) = pid {
             if cfg!(windows) {
-                let name = Command::new("tasklist")
+                let name = background_command("tasklist")
                     .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
                     .output()
                     .ok()?;
@@ -226,7 +245,7 @@ fn find_owner(port: u16) -> Option<String> {
                     return Some(format!("{process} (PID {pid})"));
                 }
             } else {
-                let name = Command::new("ps")
+                let name = background_command("ps")
                     .args(["-p", pid, "-o", "comm="])
                     .output()
                     .ok()?;
@@ -313,7 +332,7 @@ fn java_candidates() -> Vec<(PathBuf, String)> {
         candidates.push((path, "JAVA_HOME".into()));
     }
     let locator = if cfg!(windows) { "where" } else { "which" };
-    if let Ok(output) = Command::new(locator).arg("java").output() {
+    if let Ok(output) = background_command(locator).arg("java").output() {
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             if !line.trim().is_empty() {
                 candidates.push((PathBuf::from(line.trim()), "PATH".into()));
@@ -365,7 +384,7 @@ fn java_candidates() -> Vec<(PathBuf, String)> {
 }
 
 fn inspect_java(path: &Path, source: &str) -> Option<JavaRuntime> {
-    let output = Command::new(path)
+    let output = background_command(path)
         .args(["-XshowSettings:properties", "-version"])
         .output()
         .ok()?;
@@ -929,7 +948,7 @@ fn server_start(app: AppHandle, state: State<Runtime>, id: String) -> Result<Str
         server.java_path.clone()
     };
     let memory = server.memory_mb.max(512);
-    let mut command = Command::new(java);
+    let mut command = background_command(java);
     command
         .current_dir(&dir)
         .args([
@@ -942,11 +961,6 @@ fn server_start(app: AppHandle, state: State<Runtime>, id: String) -> Result<Str
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("启动服务端失败：{e}"))?;

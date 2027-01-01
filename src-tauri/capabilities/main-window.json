@@ -2,12 +2,33 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
   "description": "Window controls for the custom title bar",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:window:allow-close",
     "core:window:allow-minimize",
     "core:window:allow-start-dragging",
     "core:window:allow-toggle-maximize",
-    {"identifier":"opener:allow-open-url","allow":[{"url":"https://github.com/shenui6/LetsPlayMC/releases/download/**"}]}
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://github.com/shenui6/LetsPlayMC/releases/download/**"
+        },
+        {
+          "url": "https://github.com/shenui6/LetsPlayMC"
+        },
+        {
+          "url": "https://github.com/shenui6/LetsPlayMC/releases"
+        },
+        {
+          "url": "https://github.com/shenui6/LetsPlayMC/issues/new/choose"
+        },
+        {
+          "url": "https://github.com/shenui6/LetsPlayMC/blob/main/LICENSE"
+        }
+      ]
+    }
   ]
 }
