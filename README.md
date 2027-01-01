@@ -27,6 +27,10 @@
 
 工作台采用可折叠侧栏和圆角无边框窗口，服务器列表、下载和设置集中在同一个 Qt 6 桌面应用中。支持跟随系统或固定深浅主题，并可更换强调色与字体。
 
+> **Tauri Windows 审核版**：到 [Build Tauri preview (Windows)](https://github.com/shenui6/LetsPlayMC/actions/workflows/tauri-preview.yml) 选择成功的运行，在 **Artifacts** 下载 `LetsPlayMC-Tauri-Windows-amd64-…`（需要登录 GitHub）。解压后运行 `LetsPlayMC.exe`；`BUILD_COMMIT.txt` 记录构建对应的提交。从本地构建同一版本可运行 `npm ci` 和 `npm run tauri build -- --no-bundle`。
+>
+> **GitHub Releases** 和下方截图目前对应 C++ / Qt 版。Tauri 审核版从上面的 Actions 入口下载。
+
 ## 界面一览
 
 <table>
