@@ -16,7 +16,7 @@ def expected_assets(version: str) -> set[str]:
         for arch in ("amd64", "arm64")
         for suffix in suffixes
     }
-    # makepkg uses the version and pkgrel from packaging/arch/PKGBUILD.in.
+    # makepkg uses the version and pkgrel from packaging/arch/PKGBUILD.tauri.in.
     assets.add(f"letsplaymc-{version.replace('-', '_')}-1-x86_64.pkg.tar.zst")
     return assets
 

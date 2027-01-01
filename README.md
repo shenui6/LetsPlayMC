@@ -44,7 +44,7 @@
 - **扩展扫描与下载**：扫描 Mod 和插件 JAR 的元数据，区分客户端、服务端、通用或待确认项目。下载页支持 Modrinth 搜索和下载；选中服务器后使用该服务器的 Minecraft 版本。
 - **外观**：原版 LPMC 标识、深浅主题、自定义强调色和字体。macOS 标题栏左侧显示三个圆形窗口按钮。非官方构建启动时提示，可手动关闭。
 
-Tauri 版仍在迁移。隧道账户与远程隧道管理、完整的 CurseForge 下载、核心自动安装和 FRPC 集成尚未完整接入。旧 C++ / Qt 源码仍保留在仓库中。
+隧道账户与远程隧道管理、完整的 CurseForge 下载、核心自动安装和 FRPC 集成尚未完整接入。
 
 ## 开始使用
 
@@ -93,7 +93,6 @@ python -m unittest discover -s tests -p '*_test.py'
 | `src-tauri/` | 系统采样、Java、Minecraft 进程、状态查询和更新检测 |
 | `.github/workflows/` | 构建、打包与发布 |
 | `assets/`、`docs/images/` | 项目标识、资源与文档截图 |
-| `src/` | 旧 C++ / Qt 源码 |
 
 提交信息采用 `类型(范围): 描述`，例如 `fix(ui): correct build notice layout`。
 
